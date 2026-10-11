@@ -1,0 +1,21 @@
+{
+  "name": "paperplane",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "paperplane": "./src/cli.js"
+  },
+  "scripts": {
+    "start": "node src/cli.js serve --port 3232",
+    "serve": "node src/cli.js serve",
+    "sync": "node src/cli.js sync",
+    "list": "node src/cli.js list",
+    "expire": "node src/cli.js expire",
+    "password": "node src/cli.js password set",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
