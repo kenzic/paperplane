@@ -3,8 +3,17 @@ import readline from 'node:readline';
 import { Writable } from 'node:stream';
 import { getConfig } from './config.js';
 import { setPassword } from './auth.js';
-import { formatExpiration, fullUrl, loadLinks, setEntryExpiration, syncFiles } from './links.js';
+import {
+  findEntry,
+  formatExpiration,
+  fullUrl,
+  isEntryExpired,
+  loadLinks,
+  setEntryExpiration,
+  syncFiles,
+} from './links.js';
 import { createServer } from './server.js';
+import { buildLinkMessage, sendSms } from './sms.js';
 
 const args = process.argv.slice(2);
 
@@ -33,6 +42,9 @@ async function main(argv) {
       return;
     case 'password':
       await password(rest);
+      return;
+    case 'send':
+      await send(rest);
       return;
     case undefined:
     case '-h':
@@ -110,6 +122,34 @@ async function expire(argv) {
   console.log(`${entry.urlPath} expires ${formatExpiration(entry)}.`);
 }
 
+async function send(argv) {
+  const target = argv[0];
+  if (!target || argv.length > 1) {
+    throw new Error('Usage: node src/cli.js send <url-or-file>');
+  }
+
+  const config = getConfig();
+  if (!config.smsTo) {
+    throw new Error('Set PAPERPLANE_SMS_TO to your phone number, for example +15551234567.');
+  }
+
+  const { manifest } = await syncFiles();
+  const entry = findEntry(manifest, target);
+  if (!entry) {
+    throw new Error(`No link found for ${target}.`);
+  }
+  if (isEntryExpired(entry)) {
+    throw new Error(`${entry.urlPath} has expired. Extend it first: node src/cli.js expire ${entry.urlPath} 24h`);
+  }
+
+  const result = await sendSms({
+    to: config.smsTo,
+    message: buildLinkMessage(entry),
+    key: config.textbeltKey,
+  });
+  console.log(`Sent ${fullUrl(entry)} to ${config.smsTo} (quota remaining: ${result.quotaRemaining}).`);
+}
+
 async function password(argv) {
   const subcommand = argv[0];
   if (subcommand !== 'set' && subcommand !== 'rotate') {
@@ -177,6 +217,7 @@ function help() {
   node src/cli.js expire <url-or-file> <date|duration|now|never>
   node src/cli.js password set
   node src/cli.js password rotate
+  node src/cli.js send <url-or-file>
 
 Scripts:
   npm start
@@ -184,12 +225,15 @@ Scripts:
   npm run list
   npm run expire -- <url-or-file> 7d
   npm run password
+  npm run send -- files/report.pdf
 
 Environment:
   PORT=3000
   HOST=0.0.0.0
   PAPERPLANE_BASE_URL=http://localhost:3000
   PAPERPLANE_PASSWORD=secret npm run password
+  PAPERPLANE_SMS_TO=+15551234567   phone number that send texts
+  TEXTBELT_KEY=...                 Textbelt API key (default: free 1/day key)
 
 Expiration:
   New files expire after 24h by default.

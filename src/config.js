@@ -9,6 +9,8 @@ export function getConfig(options = {}) {
   const publicBaseUrl = String(
     options.publicBaseUrl ?? process.env.PAPERPLANE_BASE_URL ?? `http://localhost:${port}`,
   ).replace(/\/+$/, '');
+  const smsTo = options.smsTo ?? process.env.PAPERPLANE_SMS_TO;
+  const textbeltKey = options.textbeltKey ?? process.env.TEXTBELT_KEY ?? 'textbelt';
 
   return {
     root,
@@ -19,5 +21,7 @@ export function getConfig(options = {}) {
     linksFile: path.join(dataDir, 'links.json'),
     authFile: path.join(dataDir, 'auth.json'),
     publicBaseUrl,
+    smsTo,
+    textbeltKey,
   };
 }

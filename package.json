@@ -13,6 +13,7 @@
     "list": "node src/cli.js list",
     "expire": "node src/cli.js expire",
     "password": "node src/cli.js password set",
+    "send": "node src/cli.js send",
     "test": "node --test"
   },
   "engines": {
