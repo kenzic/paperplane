@@ -1,22 +1,19 @@
 {
   "name": "paperplane",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Share files from your computer at private, expiring links.",
   "private": true,
   "type": "module",
   "bin": {
     "paperplane": "./src/cli.js"
   },
+  "files": [
+    "src"
+  ],
   "scripts": {
-    "start": "node src/cli.js serve --port 3232",
-    "serve": "node src/cli.js serve",
-    "sync": "node src/cli.js sync",
-    "list": "node src/cli.js list",
-    "expire": "node src/cli.js expire",
-    "password": "node src/cli.js password set",
-    "send": "node src/cli.js send",
     "test": "node --test \"test/*.test.js\""
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=26"
   }
 }

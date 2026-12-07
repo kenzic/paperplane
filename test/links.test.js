@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { housekeeping } from '../src/housekeeping.js';
+import { addFiles } from '../src/import.js';
+import { entryFile, findEntries, loadManifest, mutateManifest, resolveTarget, urlPath } from '../src/manifest.js';
+import { makeHome, TEST_CONFIG, writeSource } from './helpers.js';
+
+const HOUR = 60 * 60 * 1000;
+
+test('add copies a file and links it with a 128-bit token and the default expiry', async () => {
+  const { root, p } = await makeHome();
+  const source = await writeSource(root, 'report.pdf', 'pdf-data');
+  const before = Date.now();
+
+  const [{ entry, reused }] = await addFiles(p, TEST_CONFIG, [source]);
+  assert.equal(reused, false);
+  assert.match(entry.token, /^[A-Za-z0-9]{22}$/);
+  assert.equal(urlPath(entry), `/${entry.token}.pdf`);
+  assert.equal(entry.access, 'password');
+  assert.equal(entry.name, 'report.pdf');
+  const expiresAt = Date.parse(entry.expiresAt);
+  assert(expiresAt >= before + 12 * HOUR && expiresAt <= Date.now() + 12 * HOUR);
+
+  assert.equal(await fs.readFile(entryFile(p, entry), 'utf8'), 'pdf-data');
+  await fs.writeFile(source, 'changed later');
+  assert.equal(await fs.readFile(entryFile(p, entry), 'utf8'), 'pdf-data', 'the link serves a snapshot');
+  assert.deepEqual((await fs.readdir(p.files)).filter((name) => name.startsWith('.')), [], 'no staging leftovers');
+});
+
+test('add takes per-file expiry and access, and the global defaults otherwise', async () => {
+  const { root, p } = await makeHome();
+  const a = await writeSource(root, 'a.txt', 'a');
+  const b = await writeSource(root, 'b.txt', 'b');
+
+  const [{ entry: first }] = await addFiles(p, TEST_CONFIG, [a], { expires: 'never', access: 'public' });
+  assert.equal(first.expiresAt, null);
+  assert.equal(first.access, 'public');
+
+  const config = { ...TEST_CONFIG, 'expiration.default': '2d', 'access.default': 'public' };
+  const [{ entry: second }] = await addFiles(p, config, [b]);
+  assert(Date.parse(second.expiresAt) > Date.now() + 47 * HOUR);
+  assert.equal(second.access, 'public');
+});
+
+test('re-adding an unchanged file reuses its link; a changed file gets a new one', async () => {
+  const { root, p } = await makeHome();
+  const source = await writeSource(root, 'notes.txt', 'v1');
+  const [{ entry: first }] = await addFiles(p, TEST_CONFIG, [source], { expires: '7d' });
+
+  const [{ entry: again, reused }] = await addFiles(p, TEST_CONFIG, [source], { access: 'public' });
+  assert.equal(reused, true);
+  assert.equal(again.token, first.token);
+  assert.equal(again.expiresAt, first.expiresAt, 'a later expiry is kept when --expires is not given');
+  assert.equal(again.access, 'public');
+
+  await mutateManifest(p, (manifest) => {
+    manifest.entries[0].expiresAt = new Date(Date.now() - HOUR).toISOString();
+  });
+  const [{ entry: revived }] = await addFiles(p, TEST_CONFIG, [source]);
+  assert.equal(revived.token, first.token);
+  assert(Date.parse(revived.expiresAt) > Date.now() + 11 * HOUR, 'an expired link is revived');
+
+  await fs.writeFile(source, 'v2, a bit longer');
+  const [{ entry: changed, reused: reusedChanged }] = await addFiles(p, TEST_CONFIG, [source]);
+  assert.equal(reusedChanged, false);
+  assert.notEqual(changed.token, first.token);
+});
+
+test('add rejects bad input before copying anything', async () => {
+  const { root, p } = await makeHome();
+  const good = await writeSource(root, 'good.txt', 'ok');
+  const hidden = await writeSource(root, '.env', 'SECRET=1');
+
+  await assert.rejects(addFiles(p, TEST_CONFIG, [good, path.join(root, 'missing.txt')]), /No such file/);
+  await assert.rejects(addFiles(p, TEST_CONFIG, [good, path.join(root, 'src')]), /is a folder/);
+  await assert.rejects(addFiles(p, TEST_CONFIG, [hidden]), /hidden or system file/);
+  await assert.rejects(addFiles(p, TEST_CONFIG, [good], { expires: 'whenever' }), /Can't read/);
+  assert.equal((await loadManifest(p)).entries.length, 0);
+});
+
+test('links are found by URL, path, token, original path, or name; ambiguous names are refused', async () => {
+  const { root, p } = await makeHome();
+  const one = await writeSource(root, 'résumé.pdf', 'one');
+  await fs.mkdir(path.join(root, 'other'));
+  const two = path.join(root, 'other', 'résumé.pdf');
+  await fs.writeFile(two, 'two');
+  const [{ entry }] = await addFiles(p, TEST_CONFIG, [one]);
+  const manifest = await loadManifest(p);
+
+  for (const target of [`https://x.example${urlPath(entry)}`, urlPath(entry), entry.token, entry.id, one]) {
+    assert.equal(resolveTarget(manifest, target).id, entry.id, target);
+  }
+  // macOS may store names decomposed (NFD) while the terminal types them composed (NFC).
+  assert.equal(findEntries(manifest, 'résumé.pdf'.normalize('NFD'))[0]?.id, entry.id);
+
+  await addFiles(p, TEST_CONFIG, [two]);
+  const both = await loadManifest(p);
+  assert.throws(() => resolveTarget(both, 'résumé.pdf'), /matches 2 links/);
+  assert.throws(() => resolveTarget(both, 'nope.pdf'), /No link found/);
+});
+
+test('housekeeping deletes links past the grace period, missing files, and leftovers', async () => {
+  const { root, p } = await makeHome();
+  const files = await Promise.all(['keep.txt', 'grace.txt', 'old.txt', 'gone.txt'].map((name) => writeSource(root, name, name)));
+  const results = await addFiles(p, TEST_CONFIG, files);
+  const [keep, grace, old, gone] = results.map(({ entry }) => entry);
+
+  await mutateManifest(p, (manifest) => {
+    manifest.entries.find((e) => e.id === grace.id).expiresAt = new Date(Date.now() - HOUR).toISOString();
+    manifest.entries.find((e) => e.id === old.id).expiresAt = new Date(Date.now() - 25 * HOUR).toISOString();
+  });
+  await fs.rm(entryFile(p, gone));
+  const orphan = path.join(p.files, '00000000-0000-4000-8000-000000000000');
+  await fs.mkdir(orphan);
+  const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']).stdout);
+  const abandoned = path.join(p.files, `.tmp-${dead}-x`);
+  const inProgress = path.join(p.files, `.tmp-${process.ppid}-y`);
+  await fs.mkdir(abandoned);
+  await fs.mkdir(inProgress);
+
+  const summary = await housekeeping(p, TEST_CONFIG);
+  assert.deepEqual(summary.expired.map((e) => e.id), [old.id]);
+  assert.deepEqual(summary.missing.map((e) => e.id), [gone.id]);
+  assert.equal(summary.orphans, 1);
+
+  const remaining = (await loadManifest(p)).entries.map((e) => e.id).sort();
+  assert.deepEqual(remaining, [keep.id, grace.id].sort(), 'expired within the grace period is kept, so it can be revived');
+  const left = (await fs.readdir(p.files)).sort();
+  assert.deepEqual(left, [path.basename(inProgress), keep.id, grace.id].sort());
+});
+
+test('housekeeping never drops a link because its file is unreadable', { skip: process.getuid?.() === 0 && 'root reads everything' }, async (t) => {
+  const { root, p } = await makeHome();
+  const [{ entry }] = await addFiles(p, TEST_CONFIG, [await writeSource(root, 'locked.txt', 'x')]);
+  const dir = path.dirname(entryFile(p, entry));
+  await fs.chmod(dir, 0o000);
+  t.after(() => fs.chmod(dir, 0o700));
+
+  const summary = await housekeeping(p, TEST_CONFIG);
+  assert.equal(summary.missing.length, 0);
+  assert.equal((await loadManifest(p)).entries.length, 1);
+});
