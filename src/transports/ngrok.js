@@ -10,7 +10,10 @@ const KNOWN_ERRORS = {
 export default {
   name: 'ngrok',
   binary: 'ngrok',
-  installHint: 'brew install ngrok',
+  install: {
+    darwin: 'Install it with `brew install ngrok`',
+    other: 'Install it from your package manager or https://ngrok.com/download',
+  },
   settings: {
     authtoken: { type: 'string', secret: true, describe: "ngrok authtoken; unset uses ngrok's own config" },
     domain: { type: 'hostname', describe: 'Reserved ngrok domain for a stable URL' },

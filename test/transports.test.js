@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import cloudflare from '../src/transports/cloudflare.js';
+import { resolveBinary } from '../src/transports/index.js';
 import ngrok, { describeError } from '../src/transports/ngrok.js';
 import { createSupervisor } from '../src/transports/supervisor.js';
 import { installFakeTunnel, makeHome } from './helpers.js';
@@ -126,4 +127,13 @@ test('supervisor kills a tunnel that ignores SIGTERM', async (t) => {
   await supervisor.stop();
   assert(Date.now() - started >= 250, 'waited for SIGTERM first');
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+});
+
+test('a missing tunnel binary gets install advice for the platform', async () => {
+  const missing = { ...cloudflare, binary: 'paperplane-test-no-such-binary' };
+  const options = { env: { PATH: '' } };
+  await assert.rejects(resolveBinary(missing, {}, { ...options, platform: 'darwin' }), /`brew install cloudflared`, or set transport\.cloudflare\.bin/);
+  await assert.rejects(resolveBinary(missing, {}, { ...options, platform: 'linux' }), /github\.com\/cloudflare\/cloudflared\/releases/);
+  await assert.rejects(resolveBinary({ ...ngrok, binary: 'paperplane-test-no-such-binary' }, {}, { ...options, platform: 'linux' }), /ngrok\.com\/download/);
+  await assert.rejects(resolveBinary(cloudflare, { bin: '/nonexistent/cloudflared' }), /isn't an executable file/);
 });
