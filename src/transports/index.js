@@ -26,9 +26,9 @@ export function getTransport(name) {
   return transport;
 }
 
-// Finds the tunnel binary. Homebrew's folders are checked too, because a server started from an
-// app or agent may not have them on PATH.
-export async function resolveBinary(transport, settings, env = process.env) {
+// Finds the tunnel binary. Homebrew's folders (macOS and Linux) are checked too, because a server
+// started from an app or agent may not have them on PATH.
+export async function resolveBinary(transport, settings, { env = process.env, platform = process.platform } = {}) {
   if (settings.bin) {
     if (await isExecutable(settings.bin)) {
       return settings.bin;
@@ -36,16 +36,20 @@ export async function resolveBinary(transport, settings, env = process.env) {
     throw new Error(`transport.${transport.name}.bin (${settings.bin}) isn't an executable file.`);
   }
 
-  const dirs = [...(env.PATH ?? '').split(path.delimiter), '/opt/homebrew/bin', '/usr/local/bin'];
+  const dirs = [
+    ...(env.PATH ?? '').split(path.delimiter),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/home/linuxbrew/.linuxbrew/bin',
+  ];
   for (const dir of dirs.filter(Boolean)) {
     const candidate = path.join(dir, transport.binary);
     if (await isExecutable(candidate)) {
       return candidate;
     }
   }
-  throw new Error(
-    `${transport.binary} isn't installed. Install it with \`${transport.installHint}\`, or set transport.${transport.name}.bin.`,
-  );
+  const hint = transport.install[platform] ?? transport.install.other;
+  throw new Error(`${transport.binary} isn't installed. ${hint}, or set transport.${transport.name}.bin.`);
 }
 
 async function isExecutable(file) {

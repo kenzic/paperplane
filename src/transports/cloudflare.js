@@ -6,7 +6,10 @@ const QUICK_URL = /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/;
 export default {
   name: 'cloudflare',
   binary: 'cloudflared',
-  installHint: 'brew install cloudflared',
+  install: {
+    darwin: 'Install it with `brew install cloudflared`',
+    other: 'Install it from your package manager or https://github.com/cloudflare/cloudflared/releases',
+  },
   settings: {
     token: {
       type: 'string',
