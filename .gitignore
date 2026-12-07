@@ -1,6 +1,7 @@
-# App data
-data/*.json
-files/*
+# Data from Paperplane 0.1, which kept it in the project. 0.2 keeps everything in
+# ~/.config/paperplane; these stay ignored so old files and the password hash can't be committed.
+data/
+files/
 
 # Dependencies
 node_modules/

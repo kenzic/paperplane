@@ -1,69 +1,94 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { getConfig } from './config.js';
+import { pipeline } from 'node:stream/promises';
 import { parseBasicAuth, verifyPassword } from './auth.js';
-import { isEntryExpired, loadLinks, resolveEntryFile } from './links.js';
+import { isEntryExpired } from './expiration.js';
+import { entryFile, loadManifest, urlPath } from './manifest.js';
+import { clientAddress, createLoginLimiter } from './rate-limit.js';
 
 const MIME_TYPES = new Map([
+  ['.aac', 'audio/aac'],
+  ['.avif', 'image/avif'],
   ['.css', 'text/css; charset=utf-8'],
   ['.csv', 'text/csv; charset=utf-8'],
   ['.gif', 'image/gif'],
+  ['.heic', 'image/heic'],
   ['.htm', 'text/html; charset=utf-8'],
   ['.html', 'text/html; charset=utf-8'],
   ['.jpg', 'image/jpeg'],
   ['.jpeg', 'image/jpeg'],
   ['.js', 'text/javascript; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],
+  ['.m4a', 'audio/mp4'],
+  ['.m4v', 'video/x-m4v'],
   ['.md', 'text/markdown; charset=utf-8'],
+  ['.mov', 'video/quicktime'],
+  ['.mp3', 'audio/mpeg'],
+  ['.mp4', 'video/mp4'],
+  ['.ogg', 'audio/ogg'],
   ['.pdf', 'application/pdf'],
   ['.png', 'image/png'],
   ['.svg', 'image/svg+xml'],
   ['.txt', 'text/plain; charset=utf-8'],
+  ['.wav', 'audio/wav'],
+  ['.webm', 'video/webm'],
   ['.webp', 'image/webp'],
   ['.zip', 'application/zip'],
 ]);
 
-export function createServer(options = {}) {
-  const config = getConfig(options);
-
+// Serves linked files. Password links need Basic Auth (any username, the shared password);
+// public links open for anyone with the URL. Each request re-reads the manifest, so links added,
+// removed, or changed by the CLI take effect immediately.
+export function createServer({ p, instance = null, trustProxy = false, loginLimiter = createLoginLimiter() }) {
   return http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
-
-      if (url.pathname === '/' && req.method === 'GET') {
-        sendHtml(res, 200, homePage());
-        return;
-      }
-
-      if (url.pathname === '/health' && req.method === 'GET') {
-        sendText(res, 200, 'ok\n');
-        return;
-      }
+      const url = new URL(req.url, 'http://localhost');
 
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendText(res, 405, 'Method not allowed.\n', { Allow: 'GET, HEAD' });
         return;
       }
 
-      const manifest = await loadLinks(options);
-      const entry = manifest.entries.find((candidate) => candidate.urlPath === url.pathname);
-      if (!entry) {
+      if (url.pathname === '/') {
+        sendHtml(res, 200, homePage());
+        return;
+      }
+      if (url.pathname === '/health') {
+        sendJson(res, 200, { ok: true, instance });
+        return;
+      }
+      if (url.pathname === '/robots.txt') {
+        sendText(res, 200, 'User-agent: *\nDisallow: /\n');
+        return;
+      }
+      // Browsers ask for this after opening a file; answering before auth avoids a login prompt.
+      if (url.pathname === '/favicon.ico') {
         sendText(res, 404, 'Not found.\n');
         return;
       }
 
-      const authorized = await authorize(req, res, options);
-      if (!authorized) {
-        return;
+      const manifest = await loadManifest(p);
+      const entry = manifest.entries.find((candidate) => urlPath(candidate) === url.pathname);
+
+      // Unknown paths get the same 401 as password links, so they can't be told apart.
+      if (entry?.access !== 'public') {
+        const authorized = await authorize(req, res, p, trustProxy, loginLimiter);
+        if (!authorized) {
+          return;
+        }
       }
 
+      if (!entry) {
+        sendText(res, 404, 'Not found.\n');
+        return;
+      }
       if (isEntryExpired(entry)) {
         sendText(res, 410, 'This file link has expired.\n');
         return;
       }
 
-      await serveFile(req, res, entry, config, options);
+      await serveFile(req, res, entry, p);
     } catch (error) {
       console.error(error);
       sendText(res, 500, 'Internal server error.\n');
@@ -71,60 +96,163 @@ export function createServer(options = {}) {
   });
 }
 
-async function authorize(req, res, options) {
+async function authorize(req, res, p, trustProxy, loginLimiter) {
+  // Blocked clients are turned away before scrypt runs, so guessing can't tie up the CPU either.
+  const client = clientAddress(req, { trustProxy });
+  const retryAfterMs = loginLimiter.retryAfterMs(client);
+  if (retryAfterMs > 0) {
+    tooManyAttempts(res, retryAfterMs);
+    return false;
+  }
+
   const credentials = parseBasicAuth(req.headers.authorization);
   if (!credentials) {
     challenge(res);
     return false;
   }
 
-  const result = await verifyPassword(credentials.password, options);
+  const result = await verifyPassword(credentials.password, p.auth);
   if (!result.configured) {
-    sendText(res, 503, 'Password is not configured. Run `npm run password` first.\n');
+    sendText(res, 503, 'No password is set. Run `paperplane password set` first.\n');
     return false;
   }
 
   if (!result.ok) {
+    const blockedForMs = loginLimiter.recordFailure(client);
+    if (blockedForMs > 0) {
+      console.warn(`Blocking ${client} for ${Math.ceil(blockedForMs / 1000)}s after repeated failed logins.`);
+      tooManyAttempts(res, blockedForMs);
+      return false;
+    }
+
     challenge(res);
     return false;
   }
 
+  loginLimiter.recordSuccess(client);
   return true;
 }
 
-async function serveFile(req, res, entry, config, options) {
-  const file = resolveEntryFile(entry, options);
+async function serveFile(req, res, entry, p) {
+  const file = entryFile(p, entry);
 
-  let stat;
+  // Open before writing headers so read errors (like EACCES) become a 500 instead of a truncated 200.
+  let handle;
   try {
-    stat = await fs.promises.stat(file);
+    handle = await fs.promises.open(file, 'r');
   } catch (error) {
     if (error.code === 'ENOENT') {
-      sendText(res, 404, 'File no longer exists. Run sync to refresh URLs.\n');
+      sendText(res, 404, 'Not found.\n');
       return;
     }
     throw error;
   }
 
-  if (!stat.isFile()) {
-    sendText(res, 404, 'Not found.\n');
-    return;
+  let stream;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      sendText(res, 404, 'Not found.\n');
+      return;
+    }
+
+    const lastModified = stat.mtime.toUTCString();
+    const headers = {
+      'Accept-Ranges': 'bytes',
+      'Content-Type': MIME_TYPES.get(path.extname(entry.name).toLowerCase()) ?? 'application/octet-stream',
+      'Content-Disposition': contentDisposition(entry.name),
+      'Cache-Control': 'no-store',
+      'Last-Modified': lastModified,
+    };
+
+    // If-Range asks for the range only if the file is unchanged; otherwise send the whole file.
+    const ifRange = req.headers['if-range'];
+    const range = !ifRange || ifRange === lastModified ? parseRange(req.headers.range, stat.size) : null;
+
+    if (range === 'unsatisfiable') {
+      sendText(res, 416, 'Requested range not satisfiable.\n', { 'Content-Range': `bytes */${stat.size}` });
+      return;
+    }
+
+    if (range) {
+      res.writeHead(206, {
+        ...headers,
+        'Content-Length': range.end - range.start + 1,
+        'Content-Range': `bytes ${range.start}-${range.end}/${stat.size}`,
+      });
+    } else {
+      res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+    }
+
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+
+    stream = handle.createReadStream(range ?? {});
+  } finally {
+    if (!stream) {
+      await handle.close();
+    }
   }
 
-  const contentType = MIME_TYPES.get(path.extname(file).toLowerCase()) ?? 'application/octet-stream';
-  res.writeHead(200, {
-    'Content-Length': stat.size,
-    'Content-Type': contentType,
-    'Content-Disposition': `inline; filename="${path.basename(file).replaceAll('"', '')}"`,
-    'Cache-Control': 'private, no-store',
+  // pipeline closes the file if the client disconnects or the read fails mid-stream.
+  try {
+    await pipeline(stream, res);
+  } catch (error) {
+    if (error.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+      throw error;
+    }
+  }
+}
+
+// Supports a single byte range, which is what video players and resumed downloads send.
+// Returns null to serve the whole file (no header, multiple ranges, or an invalid range).
+export function parseRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(header ?? '').trim());
+  if (!match || (!match[1] && !match[2])) {
+    return null;
+  }
+
+  const [, startText, endText] = match;
+  if (!startText) {
+    const suffixLength = Number(endText);
+    if (suffixLength === 0 || size === 0) {
+      return 'unsatisfiable';
+    }
+    return { start: Math.max(size - suffixLength, 0), end: size - 1 };
+  }
+
+  const start = Number(startText);
+  if (endText && Number(endText) < start) {
+    return null;
+  }
+  if (start >= size) {
+    return 'unsatisfiable';
+  }
+
+  return { start, end: endText ? Math.min(Number(endText), size - 1) : size - 1 };
+}
+
+// filename* carries the real UTF-8 name; filename is an ASCII fallback for old clients.
+export function contentDisposition(fileName) {
+  const fallback = fileName
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7e]|["\\]/g, '_');
+  const encoded = encodeURIComponent(fileName).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `inline; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+function tooManyAttempts(res, retryAfterMs) {
+  const seconds = Math.ceil(retryAfterMs / 1000);
+  const minutes = Math.ceil(seconds / 60);
+  sendText(res, 429, `Too many failed logins. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.\n`, {
+    'Retry-After': String(seconds),
   });
-
-  if (req.method === 'HEAD') {
-    res.end();
-    return;
-  }
-
-  fs.createReadStream(file).pipe(res);
 }
 
 function challenge(res) {
@@ -133,23 +261,30 @@ function challenge(res) {
   });
 }
 
-function sendText(res, status, body, headers = {}) {
+// no-store on every response, errors included: a CDN in front (Cloudflare caches .pdf and .jpg
+// paths by default) must never keep a copy of a file or of a 401.
+function send(res, status, contentType, body, headers = {}) {
   if (res.headersSent) {
     return;
   }
-
   res.writeHead(status, {
-    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Type': contentType,
+    'Cache-Control': 'no-store',
     ...headers,
   });
   res.end(body);
 }
 
+function sendText(res, status, body, headers = {}) {
+  send(res, status, 'text/plain; charset=utf-8', body, headers);
+}
+
+function sendJson(res, status, value) {
+  send(res, status, 'application/json; charset=utf-8', `${JSON.stringify(value)}\n`);
+}
+
 function sendHtml(res, status, body) {
-  res.writeHead(status, {
-    'Content-Type': 'text/html; charset=utf-8',
-  });
-  res.end(body);
+  send(res, status, 'text/html; charset=utf-8', body);
 }
 
 function homePage() {
@@ -171,7 +306,7 @@ function homePage() {
 <body>
   <main>
     <h1>Paperplane</h1>
-    <p>Drop files in <code>files/</code>, run <code>npm run sync</code>, then open the short URLs from <code>npm run list</code>.</p>
+    <p>Files shared with <code>paperplane add</code> are served here at their private links.</p>
   </main>
 </body>
 </html>`;
