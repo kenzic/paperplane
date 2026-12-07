@@ -7,11 +7,12 @@ import * as password from './commands/password.js';
 import * as rm from './commands/rm.js';
 import * as send from './commands/send.js';
 import * as server from './commands/server.js';
+import * as skill from './commands/skill.js';
 import { loadConfig } from './config.js';
 import { homeDir, paths, tildify } from './home.js';
 import { describeCleanup, housekeeping } from './housekeeping.js';
 
-const COMMANDS = { add, rm, ls, list: ls, expire, send, server, config, password };
+const COMMANDS = { add, rm, ls, list: ls, expire, send, server, config, password, skill };
 
 // Commands that clean up before running. Read-only ones skip cleanup if another command holds
 // the lock, rather than waiting for it.
@@ -92,6 +93,7 @@ Usage:
   paperplane config set <key> <value>
   paperplane config unset <key>
   paperplane password set
+  paperplane skill install [--dir ~/.claude/skills]
 
   Every command takes --json for machine-readable output.
   A <link> is its URL, its path (/AbC123.pdf), the original file's path, or the file name.

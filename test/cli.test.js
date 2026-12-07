@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { cli, makeHome, writeSource } from './helpers.js';
 
@@ -110,9 +111,15 @@ test('send refuses before copying when it cannot deliver a reachable link', asyn
   assert.match(unknownUrl.stderr, /no public URL to send yet/);
 });
 
-test('password set works non-interactively', async () => {
-  const { p } = await makeHome();
+test('password set works non-interactively and skill install writes the skill', async () => {
+  const { root, p } = await makeHome();
   assert.equal((await cli(p, ['password', 'set'], { PAPERPLANE_PASSWORD: 'secret' })).code, 0);
   const auth = JSON.parse(await fs.readFile(p.auth, 'utf8'));
   assert.equal(auth.algorithm, 'scrypt');
+
+  const dir = path.join(root, 'skills');
+  const installed = await cli(p, ['skill', 'install', '--dir', dir, '--json']);
+  assert.equal(installed.code, 0, installed.stdout);
+  const skill = await fs.readFile(path.join(dir, 'paperplane', 'SKILL.md'), 'utf8');
+  assert.match(skill, /^---\nname: paperplane\n/);
 });

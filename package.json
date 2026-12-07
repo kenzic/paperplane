@@ -8,7 +8,8 @@
     "paperplane": "./src/cli.js"
   },
   "files": [
-    "src"
+    "src",
+    "skill"
   ],
   "scripts": {
     "test": "node --test \"test/*.test.js\""
