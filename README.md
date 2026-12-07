@@ -1,74 +1,172 @@
 # Paperplane
 
-Small local file-link server. Drop files into `files/`, sync them, and Paperplane gives each file a stable short URL protected by one rotatable Basic Auth password.
+Share files from your computer at private, expiring links, and text them to your phone.
+
+```sh
+paperplane add ~/Desktop/report.pdf --send
+```
+
+That copies the file into Paperplane, gives it a link that expires in 12 hours, and texts the link to your phone. Opening the link needs your Paperplane password unless you share it with `--public`.
 
 ## Setup
 
-Requires Node.js 18 or newer.
+Requires Node.js 26 or newer (`nvm use` picks it up from `.nvmrc`). Paperplane has no dependencies.
 
 ```sh
-npm run password
-npm run sync
-npm start
+npm link                    # puts `paperplane` on your PATH
+paperplane password set     # the password links ask for (any username works)
+paperplane server start     # serve links in the background
 ```
 
-For non-interactive password setup:
+Paperplane keeps everything in `~/.config/paperplane`: settings, links, its copies of your files, and server state. Set `PAPERPLANE_HOME` to use another folder.
 
-```sh
-PAPERPLANE_PASSWORD='new-password' npm run password
-```
+To open links from your phone, the server has to be reachable from it. Pick one:
+
+- **Cloudflare quick tunnel** (no account needed): `paperplane config set server.transport cloudflare`. The trycloudflare.com URL changes every time the server starts, so links you've already sent stop working.
+- **Named Cloudflare tunnel** (stable URL on your domain): create a tunnel in the Cloudflare dashboard and route a hostname to `http://localhost:3232`. Then set `server.transport cloudflare`, `transport.cloudflare.token` and `transport.cloudflare.hostname`.
+- **ngrok**: `paperplane config set server.transport ngrok`. You need an ngrok account (`transport.ngrok.authtoken`), and a reserved domain (`transport.ngrok.domain`) gives you a stable URL.
+- **Your own setup** (a cloudflared service, Tailscale, a reverse proxy): keep transport `none` and set `server.publicUrl` to the address that reaches this server's port.
+
+Install cloudflared or ngrok first. On macOS: `brew install cloudflared` or `brew install ngrok`. On Linux, use your package manager, [Cloudflare's releases](https://github.com/cloudflare/cloudflared/releases), or [ngrok's downloads](https://ngrok.com/download). Paperplane finds them on `PATH` or in Homebrew's folders; otherwise set `transport.cloudflare.bin` or `transport.ngrok.bin`.
+
+Paperplane runs on macOS and Linux. On Windows, use WSL.
 
 ## Commands
 
+Every command accepts `--json`, which prints one JSON object with `"ok"` (and `"error"` on failure). A `<link>` can be its URL, its path (`/AbC123….pdf`), the original file's path, or the file name.
+
+| Command | What it does |
+|---|---|
+| `paperplane add <file...>` | Copies files in, links them, prints the links, and copies them to the clipboard |
+| `paperplane ls [--all]` | Lists active links; `--all` includes expired ones |
+| `paperplane rm <link...>` | Deletes links and Paperplane's copies, never your originals |
+| `paperplane expire <link> <when>` | Changes when a link expires (`30m`, `7d`, `never`, an ISO date, `now`) |
+| `paperplane send <link...>` | Texts links to `send.to` in one message |
+| `paperplane server start\|stop\|status` | Runs the server in the background |
+| `paperplane config get\|set\|unset` | Reads and changes settings |
+| `paperplane password set` | Sets or changes the password; prompts, or reads `PAPERPLANE_PASSWORD` |
+| `paperplane skill install` | Installs the agent skill into `~/.claude/skills` |
+
+`add` options:
+- `--expires 7d`: overrides the 12h default for these files.
+- `--public`: anyone with the link can open it, with no password. `--password` forces a password even if `access.default` is `public`.
+- `--send`: texts the new links.
+- `--no-clipboard`: skips copying them to the clipboard.
+
+`server start` options:
+- `--transport none|cloudflare|ngrok`: overrides `server.transport` for this run.
+- `--port N`: overrides `server.port` (default 3232).
+- `--foreground`: runs in this terminal, with logs on screen.
+
+## How it works
+
+### Copies, not symlinks
+
+`add` copies each file into `~/.config/paperplane/files/`. On APFS it's a copy-on-write clone (`cp -c`): instant, and it takes no extra space until one side changes.
+
+A link serves the file as it was when you added it, so editing, moving, or deleting the original doesn't change or break it. Cleanup deletes only Paperplane's copy.
+
+Adding the same unchanged file again reuses its link.
+
+### Expiring links
+
+New links last `expiration.default` (12h). An expired link stops working right away.
+
+Its copy is deleted `cleanup.grace` (24h) later, the next time any `paperplane` command runs. Until then, `paperplane expire <link> 12h` brings it back.
+
+Commands also drop links whose copies went missing and clear up after a server that crashed. There's nothing to sync or prune by hand.
+
+### Access
+
+- **Password links** (the default) use HTTP Basic Auth with one shared password. Unknown links get the same 401 as real ones, so links can't be probed.
+- **Public links** open for anyone with the URL. The URL holds a random 128-bit token, so it can't be guessed, but anyone who sees the link can open it. That includes the SMS provider that relays a text.
+
+After 5 failed logins, a client is blocked for 1 minute, doubling with each further failure up to 1 hour. IPv6 clients are grouped by /64.
+
+When the server listens on loopback (always, with a tunnel), it rate-limits by the client address the tunnel reports. It prefers `Cf-Connecting-Ip`, then the last hop of `X-Forwarded-For`.
+
+### Serving
+
+The server reads the link list on every request, so `add`, `rm`, and `expire` take effect immediately without a restart.
+
+- It supports byte ranges, so videos seek on iOS and downloads can resume.
+- It preserves non-ASCII file names.
+- It sends `Cache-Control: no-store` on every response, so a CDN in front never keeps a copy.
+
+`server start` runs `paperplane server run` detached, along with the tunnel process, and waits until the tunnel is connected. `stop` ends both. If the tunnel drops, the server restarts it with backoff. A quick tunnel comes back with a new URL, and `server status` warns about it.
+
+The log is in `~/.config/paperplane/server.log`.
+
+## Texting links
+
+`send` texts links to `send.to` through a send backend. Paperplane never texts any other number.
+
 ```sh
-npm run sync      # scan files/ and update data/links.json
-npm run list      # print generated URLs
-npm run expire    # manually change a URL expiration
-npm run password  # set or rotate the shared password
-npm run send      # text a file's URL to your phone
-npm start         # run the server
+paperplane config set send.to +15551234567
+paperplane config set send.textbelt.key <key>   # optional; the default key allows 1 free text a day
+paperplane add report.pdf --send
 ```
 
-You can also run the CLI directly:
+The only backend so far is [Textbelt](https://textbelt.com), which sends from shared numbers, so you don't rent one. Textbelt may block messages with links until your account is approved; contact their support if a send fails with that error.
+
+`send` refuses links that only work on this computer, such as `localhost` URLs.
+
+### Adding a backend
+
+To add a backend (Twilio, an email API, a webhook):
+
+1. Write a module in `src/send/` with this shape:
+   ```js
+   { name, settings, validateRecipient(to), send({ to, text, subject, links }, settings, { fetch, signal }) }
+   ```
+2. Add it to `BACKENDS` in `src/send/index.js`.
+
+Its settings appear as `send.<name>.*` in `paperplane config`, validated by type. Transports work the same way, in `src/transports/`.
+
+## Settings
+
+`paperplane config get` lists every setting with its value; secrets are masked unless you pass `--reveal`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `expiration.default` | `12h` | How long new links last (`never` allowed) |
+| `cleanup.grace` | `24h` | How long expired links are kept before deletion |
+| `access.default` | `password` | `password` or `public` for new links |
+| `clipboard` | `true` | Whether `add` copies links to the clipboard |
+| `server.transport` | `none` | `none`, `cloudflare`, or `ngrok` |
+| `server.port` | `3232` | Port to listen on |
+| `server.host` | `127.0.0.1` | Address to listen on with `none`; tunnels always use loopback |
+| `server.publicUrl` | | Public address for links when you expose the server yourself |
+| `server.trustProxy` | `auto` | Rate-limit by forwarded client IP; `auto` trusts it on loopback |
+| `transport.cloudflare.token`, `.hostname`, `.bin` | | Named tunnel credentials, plus a path to cloudflared if it isn't on PATH |
+| `transport.ngrok.authtoken`, `.domain`, `.bin` | | ngrok credentials, reserved domain, and binary path |
+| `send.backend` | `textbelt` | Which send backend to use |
+| `send.to` | | The only recipient `send` uses |
+| `send.textbelt.key` | `textbelt` | Textbelt API key |
+
+Changing a `server.*` or `transport.*` setting while the server runs needs a restart. `config set` reminds you.
+
+## Agents
+
+`paperplane skill install` adds a skill that teaches coding agents (like Claude Code) to share files with it. Agents should always pass `--json`.
+
+In a sandboxed shell, commands may not be able to write to `~/.config/paperplane` or reach the network. A server started inside a sandbox stays sandboxed, so start the server from your own terminal.
+
+## Upgrading from 0.1
+
+0.1 kept files and links in the project folder (`files/`, `data/`) and its settings in `.env`. 0.2 doesn't read any of those.
+
+To move over:
+1. Copy `data/auth.json` to `~/.config/paperplane/auth.json`. It's the same format, so your password stays the same.
+2. Put your `.env` values into config: `PAPERPLANE_BASE_URL` becomes `server.publicUrl`, `PAPERPLANE_SMS_TO` becomes `send.to`, `TEXTBELT_KEY` becomes `send.textbelt.key`, and `PORT` becomes `server.port`.
+3. Re-add the files you still want to share.
+
+Old links aren't carried over.
+
+## Development
 
 ```sh
-node src/cli.js sync
-node src/cli.js list
-node src/cli.js expire /abc1234.pdf 7d
-node src/cli.js expire files/report.pdf 2026-06-25T17:00:00-04:00
-node src/cli.js expire /abc1234.pdf now
-node src/cli.js expire /abc1234.pdf never
-node src/cli.js password rotate
-node src/cli.js serve --port 3001
-node src/cli.js send files/report.pdf
-node src/cli.js send /abc1234.pdf
+npm test
 ```
 
-## Behavior
-
-- Files are scanned recursively from `files/`.
-- Existing URLs stay stable for unchanged file paths.
-- Deleted files are removed from the URL manifest on the next sync.
-- URLs preserve the file extension, for example `/ab12cd3.pdf`.
-- New file URLs expire after 24 hours by default.
-- Expired file URLs return `410 Gone` after successful authentication.
-- Expiration can be changed with `npm run expire -- <url-or-file> <date|duration|now|never>`.
-- Any short file URL requires Basic Auth. Use any username and the configured password.
-
-## Configuration
-
-```sh
-PORT=3000
-HOST=0.0.0.0
-PAPERPLANE_BASE_URL=http://localhost:3000
-PAPERPLANE_SMS_TO=+15551234567   # your phone; the only number send texts
-TEXTBELT_KEY=...                 # optional; defaults to Textbelt's free 1/day key
-```
-
-## Texting a link
-
-`npm run send -- files/report.pdf` syncs `files/`, then texts that file's URL and expiration to `PAPERPLANE_SMS_TO` through [Textbelt](https://textbelt.com). Textbelt sends from shared numbers, so you don't rent a number. Without `TEXTBELT_KEY`, you get 1 free text per day. For more, buy prepaid credit and set your key. Set `PAPERPLANE_BASE_URL` to your public address so the link opens on your phone. The password isn't included in the text.
-
-Textbelt may block messages with links until your account or domain is approved. If a send fails with that error, contact Textbelt support.
-
-Generated runtime files live in `data/` and are ignored by git.
+The tests use temporary homes and a fake tunnel binary (`test/fixtures/fake-tunnel.js`) that replays real cloudflared and ngrok output.
