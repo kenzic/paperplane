@@ -1,0 +1,4 @@
+{"t":"2026-12-07T16:50:18-0500","lvl":"info","msg":"no configuration paths supplied"}
+{"t":"2026-12-07T16:50:18-0500","lvl":"info","msg":"starting web service","obj":"web","addr":"127.0.0.1:4040","allow_hosts":null}
+{"t":"2026-12-07T16:50:19-0500","lvl":"info","msg":"client session established","obj":"tunnels.session"}
+{"t":"2026-12-07T16:50:19-0500","lvl":"info","msg":"started tunnel","obj":"tunnels","name":"command_line","addr":"http://127.0.0.1:3232","url":"https://example-name.ngrok-free.app"}
