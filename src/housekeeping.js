@@ -108,7 +108,7 @@ async function removeLeftovers(p, now) {
   }
 
   for (const dirent of await readdir(p.home)) {
-    const match = /\.json\.(\d+)\.\d+\.tmp$/.exec(dirent.name);
+    const match = /\.json\.(\d+)\.[0-9a-f]+\.tmp$/.exec(dirent.name);
     if (match && Number(match[1]) !== process.pid && pidStatus(Number(match[1])) === 'dead') {
       await fs.unlink(path.join(p.home, dirent.name)).catch(ignoreMissing);
     }

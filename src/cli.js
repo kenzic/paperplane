@@ -90,7 +90,7 @@ Usage:
   paperplane server stop
   paperplane server status
   paperplane config get [key] [--reveal]
-  paperplane config set <key> <value>
+  paperplane config set <key> <value|->     (- reads stdin; secrets prompt if left out)
   paperplane config unset <key>
   paperplane password set
   paperplane skill install [--dir ~/.claude/skills]

@@ -100,13 +100,28 @@ test('client address trusts X-Forwarded-For only when configured', () => {
   assert.equal(clientAddress({ ...req, headers: {} }, { trustProxy: true }), '127.0.0.1');
 });
 
-test("client address prefers Cloudflare's connecting IP behind a trusted proxy", () => {
+test("client address uses Cloudflare's connecting IP only behind a Cloudflare tunnel", () => {
   const req = {
     socket: { remoteAddress: '127.0.0.1' },
     headers: { 'cf-connecting-ip': '198.51.100.7', 'x-forwarded-for': '6.6.6.6, 203.0.113.9' },
   };
-  assert.equal(clientAddress(req, { trustProxy: true }), '198.51.100.7');
-  assert.equal(clientAddress(req), '127.0.0.1', 'ignored unless the proxy is trusted');
+  assert.equal(clientAddress(req, { trustProxy: true, cloudflare: true }), '198.51.100.7');
+  // Behind ngrok or another proxy, a client can send its own Cf-Connecting-Ip, so it's ignored.
+  assert.equal(clientAddress(req, { trustProxy: true }), '203.0.113.9');
+  assert.equal(clientAddress(req, { cloudflare: true }), '127.0.0.1', 'ignored unless the proxy is trusted');
   const bogus = { ...req, headers: { ...req.headers, 'cf-connecting-ip': 'not-an-ip' } };
-  assert.equal(clientAddress(bogus, { trustProxy: true }), '203.0.113.9');
+  assert.equal(clientAddress(bogus, { trustProxy: true, cloudflare: true }), '203.0.113.9');
+});
+
+test('login checks for one client run one at a time', async () => {
+  const limiter = createLoginLimiter();
+  const order = [];
+  const slow = (label, ms) => limiter.exclusive('1.2.3.4', async () => {
+    order.push(`start ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    order.push(`end ${label}`);
+  });
+  await Promise.all([slow('a', 30), slow('b', 1), limiter.exclusive('5.6.7.8', async () => order.push('other client'))]);
+  assert.deepEqual(order.filter((step) => step !== 'other client'), ['start a', 'end a', 'start b', 'end b']);
+  assert(order.indexOf('other client') < order.indexOf('end a'), "another client doesn't wait");
 });

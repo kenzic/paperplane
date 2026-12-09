@@ -3,6 +3,8 @@ import readline from 'node:readline';
 
 // Runs a tunnel process for the server: starts it, reads every output line (an unread pipe would
 // eventually block it), notices when it's ready, and restarts it with backoff if it dies later.
+// A restarted tunnel that hasn't connected within readyTimeoutMs is restarted again. That doesn't
+// count toward giving up, since it's usually waiting out a network outage; only crashes do.
 //   start()   resolves with the public URL once the first run is ready, or rejects if it fails
 //   stop()    SIGTERM, then SIGKILL after killAfterMs
 //   killNow() SIGKILL synchronously, for crash handlers
@@ -14,8 +16,9 @@ export function createSupervisor({
   log = () => {},
   onChange = () => {},
   onGiveUp = () => {},
-  backoff = defaultBackoff(),
+  backoff: backoffOptions = {},
 }) {
+  const backoff = { ...defaultBackoff(), ...backoffOptions };
   let child = null;
   let timer = null;
   let stopping = false;
@@ -37,15 +40,26 @@ export function createSupervisor({
     let childReady = false;
     let finished = false;
     let spawnError = null;
+    let stalled = false;
 
     const proc = spawn(bin, args, { env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     child = proc;
+
+    // The first run's deadline belongs to the caller (server start reports it as a failure).
+    const deadline = everReady
+      ? setTimeout(() => {
+          stalled = true;
+          log(`${transport.binary} didn't connect within ${formatSeconds(backoff.readyTimeoutMs)}; restarting it.`);
+          terminate(proc);
+        }, backoff.readyTimeoutMs)
+      : null;
 
     const onLine = (line) => {
       log(`[${transport.binary}] ${line}`);
       parser.feed(line);
       if (!childReady && parser.state.ready) {
         childReady = true;
+        clearTimeout(deadline);
         ready(parser.state.url, proc.pid);
       }
     };
@@ -57,7 +71,8 @@ export function createSupervisor({
         return;
       }
       finished = true;
-      exited(proc, parser.state, childReady, spawnError, code, signalName);
+      clearTimeout(deadline);
+      exited(proc, parser.state, { wasReady: childReady, stalled }, spawnError, code, signalName);
     };
     proc.on('error', (error) => {
       spawnError = error;
@@ -81,7 +96,7 @@ export function createSupervisor({
     onChange({ state: 'up', url, pid, restarts });
   }
 
-  function exited(proc, state, wasReady, spawnError, code, signalName) {
+  function exited(proc, state, { wasReady, stalled }, spawnError, code, signalName) {
     if (proc !== child) {
       return;
     }
@@ -94,8 +109,9 @@ export function createSupervisor({
       return;
     }
 
-    const reason =
-      spawnError?.message ?? state.error ?? state.lastError ?? `${transport.binary} exited (${signalName ?? `code ${code}`})`;
+    const reason = stalled
+      ? `it didn't connect within ${formatSeconds(backoff.readyTimeoutMs)}`
+      : (spawnError?.message ?? state.error ?? state.lastError ?? `${transport.binary} exited (${signalName ?? `code ${code}`})`);
     if (!everReady) {
       first.reject(new Error(reason));
       return;
@@ -105,7 +121,7 @@ export function createSupervisor({
       if (Date.now() - readyAt > backoff.stableMs) {
         delay = backoff.baseMs;
       }
-    } else {
+    } else if (!stalled) {
       failures += 1;
     }
     if (failures >= backoff.maxFailures) {
@@ -118,6 +134,13 @@ export function createSupervisor({
     onChange({ state: 'restarting', url: null, pid: null, restarts, error: reason });
     timer = setTimeout(spawnOnce, delay);
     delay = Math.min(delay * 2, backoff.maxMs);
+  }
+
+  // SIGTERM, then SIGKILL if it's still running after killAfterMs.
+  function terminate(proc) {
+    proc.kill('SIGTERM');
+    const escalate = setTimeout(() => proc.kill('SIGKILL'), backoff.killAfterMs);
+    proc.once('exit', () => clearTimeout(escalate));
   }
 
   return {
@@ -138,10 +161,8 @@ export function createSupervisor({
         return;
       }
       const gone = new Promise((resolve) => exitWaiters.push(resolve));
-      proc.kill('SIGTERM');
-      const escalate = setTimeout(() => proc.kill('SIGKILL'), backoff.killAfterMs);
+      terminate(proc);
       await gone;
-      clearTimeout(escalate);
     },
 
     killNow() {
@@ -155,7 +176,14 @@ export function createSupervisor({
 function defaultBackoff() {
   // The override exists so tests can exercise restarts without waiting seconds.
   const baseMs = Number(process.env.PAPERPLANE_RESTART_BACKOFF_MS) || 1000;
-  return { baseMs, maxMs: baseMs * 60, stableMs: 10 * 60 * 1000, maxFailures: 5, killAfterMs: 5000 };
+  return {
+    baseMs,
+    maxMs: baseMs * 60,
+    stableMs: 10 * 60 * 1000,
+    maxFailures: 5,
+    killAfterMs: 5000,
+    readyTimeoutMs: Number(process.env.PAPERPLANE_TUNNEL_READY_TIMEOUT_MS) || 40_000,
+  };
 }
 
 function formatSeconds(ms) {

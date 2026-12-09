@@ -202,3 +202,23 @@ test('rotating the password invalidates remembered logins', async () => {
   assert.equal((await verifyPassword('first', p.auth)).ok, false);
   assert.equal((await verifyPassword('second', p.auth)).ok, true);
 });
+
+test('a burst of parallel guesses gets only the failure budget of checks', async (t) => {
+  const { url } = await serve(t, 'hello.txt', 'hello world');
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    // 19 wrong guesses at once, then the right password while they're still being checked. If
+    // they were all checked in parallel, no failure would be counted yet and it would get in.
+    const wrong = Array.from({ length: 19 }, () => request(url, basicAuth('user', 'wrong')));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const right = request(url, AUTH);
+    const statuses = (await Promise.all(wrong)).map((response) => response.status);
+
+    assert.equal(statuses.filter((status) => status === 401).length, 4);
+    assert.equal(statuses.filter((status) => status === 429).length, 15);
+    assert.equal((await right).status, 429, 'the right password arrived after the budget ran out');
+  } finally {
+    console.warn = originalWarn;
+  }
+});

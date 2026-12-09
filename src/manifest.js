@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { formatRelativeExpiration, isEntryExpired } from './expiration.js';
 import { homeError } from './home.js';
@@ -137,22 +138,46 @@ export function findEntries(manifest, target) {
     return exact;
   }
 
-  // macOS may store "é" decomposed (NFD) while the terminal types it composed (NFC).
-  const absolute = path.resolve(target.trim()).normalize('NFC');
-  const bySource = manifest.entries.filter((entry) => entry.source?.normalize('NFC') === absolute);
+  // Sources are stored as real paths (/tmp is /private/tmp on macOS), and macOS may store "é"
+  // decomposed (NFD) while the terminal types it composed (NFC).
+  const typed = target.trim();
+  const candidates = new Set([path.resolve(typed), realpathOrNull(path.resolve(typed))].filter(Boolean).map((p) => p.normalize('NFC')));
+  const bySource = manifest.entries.filter((entry) => entry.source && candidates.has(entry.source.normalize('NFC')));
   if (bySource.length > 0) {
     return bySource;
   }
 
-  const name = path.basename(target.trim()).normalize('NFC');
+  // A bare file name matches by name. A path must match a link's original file exactly: falling
+  // back to its last part would let a typo like /typo/report.pdf act on some other report.pdf.
+  if (/[\\/]/.test(typed)) {
+    return [];
+  }
+  const name = typed.normalize('NFC');
   return manifest.entries.filter((entry) => entry.name.normalize('NFC') === name);
+}
+
+// A file path, as opposed to a bare name, a link URL, or a link path like /AbC….pdf.
+function looksLikeFilePath(target) {
+  const value = target.trim();
+  return /[\\/]/.test(value) && !/^https?:\/\//i.test(value) && !/^\/[A-Za-z0-9]{22}(\.[A-Za-z0-9]+)?$/.test(value);
+}
+
+function realpathOrNull(file) {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return null;
+  }
 }
 
 // Like findEntries, but exactly one link must match.
 export function resolveTarget(manifest, target) {
   const matches = findEntries(manifest, target);
   if (matches.length === 0) {
-    throw new Error(`No link found for ${target}.`);
+    const hint = looksLikeFilePath(target)
+      ? ' A path only matches the exact file that was added; pass just the file name to match by name.'
+      : '';
+    throw new Error(`No link found for ${target}.${hint}`);
   }
   if (matches.length > 1) {
     const options = matches.map((entry) => `  ${urlPath(entry)}  (added ${entry.createdAt})`).join('\n');

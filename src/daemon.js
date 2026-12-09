@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { loadAuth } from './auth.js';
 import { section } from './config.js';
@@ -29,13 +30,17 @@ export async function readServerState(p, { cleanup = true } = {}) {
     return { running: false, state: null };
   }
 
-  if (pidStatus(state.pid) === 'alive') {
+  const status = pidStatus(state.pid);
+  if (status === 'alive') {
     const command = state.processGroup ? await commandLine(state.pid) : null;
     const confirmed =
       command === null ? await healthMatches(state) : command.includes(`--instance ${state.instance}`);
     if (confirmed) {
       return { running: true, state };
     }
+  } else if (status === 'foreign' && (await healthMatches(state))) {
+    // A sandbox can forbid signalling a server started outside it; it's still ours if it answers.
+    return { running: true, state };
   }
 
   if (cleanup) {
@@ -75,18 +80,31 @@ export function localBaseUrl(host, port) {
   return `http://${display.includes(':') ? `[${display}]` : display}:${port}`;
 }
 
+// True for URLs only this computer can open: localhost (with or without a trailing dot, and its
+// subdomains), all of 127.0.0.0/8, ::1, the unspecified addresses, and IPv4-mapped loopback.
 export function isLocalUrl(url) {
   if (!url) {
     return false;
   }
-  const { hostname } = new URL(url);
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname.endsWith('.localhost');
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost')) {
+    return true;
+  }
+  if (net.isIPv4(host)) {
+    return host.startsWith('127.') || host === '0.0.0.0';
+  }
+  if (net.isIPv6(host)) {
+    // The URL parser writes ::ffff:127.0.0.1 as ::ffff:7f00:1.
+    return host === '::1' || host === '::' || /^::ffff:(127\.|7f[0-9a-f]{2}:)/.test(host);
+  }
+  return false;
 }
 
 // Checks everything that can be checked before spawning, then starts `server run` detached and
-// waits for it to report ready (or an error) over IPC. With foreground, returns the arguments
-// for the caller to run in-process instead.
-export async function startServer(p, config, { transport: transportName, port, foreground = false } = {}) {
+// waits for it to report ready (or an error) over IPC. With runForeground, calls it instead to run
+// the server in this process. Either way the server lock is held until the server is up and
+// recorded in server.json, so two starts can't both launch one.
+export async function startServer(p, config, { transport: transportName, port, runForeground } = {}) {
   const transport = getTransport(transportName ?? config['server.transport']);
   const settings = section(config, `transport.${transport.name}`);
   const problem = transport.validate(settings);
@@ -124,8 +142,9 @@ export async function startServer(p, config, { transport: transportName, port, f
 
         const instance = crypto.randomBytes(8).toString('hex');
         const args = ['server', 'run', '--instance', instance, '--transport', transport.name, '--port', String(listenPort), '--host', host];
-        if (foreground) {
-          return { foreground: true, instance, transport: transport.name, port: listenPort, host };
+        if (runForeground) {
+          await runForeground({ instance, transportName: transport.name, port: listenPort, host });
+          return { foreground: true };
         }
         const state = await spawnDaemon(p, args, instance, transport.binary ? READY_TIMEOUT_MS.tunnel : READY_TIMEOUT_MS.local);
         return { already: false, state };
@@ -151,7 +170,8 @@ async function spawnDaemon(p, args, instance, timeoutMs) {
     child = spawn(process.execPath, [CLI_PATH, ...args], {
       detached: true,
       cwd: p.home,
-      env: process.env,
+      // A relative PAPERPLANE_HOME would resolve against the new cwd and point somewhere else.
+      env: { ...process.env, PAPERPLANE_HOME: p.home },
       stdio: ['ignore', logFd, logFd, 'ipc'],
     });
   } finally {

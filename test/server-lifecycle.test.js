@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
-import { cli, installFakeTunnel, makeHome, request, writeSource } from './helpers.js';
+import { CLI, cli, installFakeTunnel, makeHome, request, writeSource } from './helpers.js';
 
 // A home with a password, plus cleanup that kills anything a failed test leaves running.
 async function setup(t) {
@@ -151,3 +152,42 @@ async function waitUntil(check, timeoutMs = 5000) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+test('a relative PAPERPLANE_HOME means the same folder to the CLI and the server', async (t) => {
+  const { root, p } = await setup(t);
+  const relative = path.relative(root, p.home);
+  const started = await cli(p, ['server', 'start', '--port', '0', '--json'], { PAPERPLANE_HOME: relative }, { cwd: root });
+  assert.equal(started.code, 0, started.stdout + started.stderr);
+
+  const state = JSON.parse(await fs.readFile(p.serverState, 'utf8'));
+  assert.equal(state.pid, started.json.server.pid, 'the server recorded itself in the same home');
+  const status = await cli(p, ['server', 'status', '--json'], { PAPERPLANE_HOME: relative }, { cwd: root });
+  assert.equal(status.json.running, true);
+  assert.equal(status.json.healthy, true);
+});
+
+test('two foreground starts at once never run two servers', async (t) => {
+  const { p } = await setup(t);
+  const env = { ...process.env, PAPERPLANE_HOME: p.home };
+  const children = [1, 2].map(() => {
+    const child = spawn(process.execPath, [CLI, 'server', 'start', '--foreground', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child.output = '';
+    child.stdout.on('data', (chunk) => (child.output += chunk));
+    child.stderr.on('data', (chunk) => (child.output += chunk));
+    child.exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+    t.after(() => child.kill('SIGKILL'));
+    return child;
+  });
+
+  // One becomes the server. The other either finds it running, or (on a slow machine) gives up
+  // waiting for the start lock; both mean it never starts a second server.
+  const firstExit = await Promise.race(children.map((child) => child.exited.then((code) => ({ child, code }))));
+  const survivor = children.find((child) => child !== firstExit.child);
+  assert.match(firstExit.child.output, /already running|in progress/, firstExit.child.output);
+
+  const state = JSON.parse(await fs.readFile(p.serverState, 'utf8'));
+  assert.equal(state.pid, survivor.pid);
+  survivor.kill('SIGTERM');
+  assert.equal(await survivor.exited, 0);
+  await assert.rejects(fs.access(p.serverState), { code: 'ENOENT' }, 'the foreground server cleans up on exit');
+});

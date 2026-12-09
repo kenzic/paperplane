@@ -88,6 +88,14 @@ test('config get masks secrets, set validates, and unset restores defaults', asy
   assert.equal(bad.code, 1);
   assert.match(bad.stderr, /must be one of/);
 
+  // Secrets can come from stdin, so they stay out of argv and shell history.
+  assert.equal((await cli(p, ['config', 'set', 'send.textbelt.key', '-'], {}, { input: 'from-stdin-1234\n' })).code, 0);
+  assert.equal((await cli(p, ['config', 'get', 'send.textbelt.key', '--reveal'])).stdout.trim(), 'from-stdin-1234');
+  const noValue = await cli(p, ['config', 'set', 'send.textbelt.key']);
+  assert.equal(noValue.code, 1);
+  assert.match(noValue.stderr, /on stdin instead/, "without a terminal there's no prompt");
+  assert.match((await cli(p, ['config', 'set', 'server.port'])).stderr, /Usage/, 'only secrets are prompted for');
+
   assert.equal((await cli(p, ['config', 'unset', 'send.textbelt.key'])).code, 0);
   assert.equal((await cli(p, ['config', 'get', 'send.textbelt.key', '--reveal'])).stdout.trim(), 'textbelt');
   assert.equal((await cli(p, ['config', 'get', 'server.publicUrl'])).code, 1, 'an unset key with no default exits 1');

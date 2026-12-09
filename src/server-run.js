@@ -28,7 +28,7 @@ export async function serverRun({ p, config, instance, transportName, port, host
     }
   };
 
-  const server = createServer({ p, instance, trustProxy });
+  const server = createServer({ p, instance, trustProxy, cloudflare: transport.name === 'cloudflare' });
   try {
     await listen(server, port, host);
   } catch (error) {
@@ -68,7 +68,17 @@ export async function serverRun({ p, config, instance, transportName, port, host
   let stopping = false;
   let supervisor = null;
   let firstUrl = null;
-  const save = () => (stopping ? Promise.resolve() : writeJson(p.serverState, state).catch((error) => log(`Couldn't save server state: ${error.message}`)));
+  // Saves run one at a time, each writing the state as it is then, so a slow "restarting" write
+  // can never land after a later "up" one.
+  let saving = Promise.resolve();
+  const save = () => {
+    saving = saving.then(async () => {
+      if (!stopping) {
+        await writeJson(p.serverState, state).catch((error) => log(`Couldn't save server state: ${error.message}`));
+      }
+    });
+    return saving;
+  };
 
   const shutdown = async (code) => {
     if (stopping) {

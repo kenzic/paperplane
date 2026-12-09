@@ -143,3 +143,26 @@ test('housekeeping never drops a link because its file is unreadable', { skip: p
   assert.equal(summary.missing.length, 0);
   assert.equal((await loadManifest(p)).entries.length, 1);
 });
+
+test("a path that isn't a link's original file never falls back to the file name", async () => {
+  const { root, p } = await makeHome();
+  const [{ entry }] = await addFiles(p, TEST_CONFIG, [await writeSource(root, 'report.pdf', 'real')]);
+  const manifest = await loadManifest(p);
+
+  assert.deepEqual(findEntries(manifest, '/typo/report.pdf'), []);
+  assert.deepEqual(findEntries(manifest, 'typo/report.pdf'), []);
+  assert.throws(() => resolveTarget(manifest, '/typo/report.pdf'), /only matches the exact file that was added/);
+  assert.equal(resolveTarget(manifest, 'report.pdf').id, entry.id, 'a bare name still matches');
+  assert.throws(() => resolveTarget(manifest, 'https://x.example/nothing.pdf'), (error) => !/exact file/.test(error.message));
+});
+
+test('parallel adds of the same file share one link', async () => {
+  const { root, p } = await makeHome();
+  const source = await writeSource(root, 'same.txt', 'same');
+  const results = await Promise.all([1, 2, 3, 4].map(() => addFiles(p, TEST_CONFIG, [source])));
+
+  const tokens = new Set(results.map(([{ entry }]) => entry.token));
+  assert.equal(tokens.size, 1);
+  assert.equal((await loadManifest(p)).entries.length, 1);
+  assert.equal((await fs.readdir(p.files)).length, 1, 'extra copies are cleaned up');
+});

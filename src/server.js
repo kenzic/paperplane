@@ -40,7 +40,14 @@ const MIME_TYPES = new Map([
 // Serves linked files. Password links need Basic Auth (any username, the shared password);
 // public links open for anyone with the URL. Each request re-reads the manifest, so links added,
 // removed, or changed by the CLI take effect immediately.
-export function createServer({ p, instance = null, trustProxy = false, loginLimiter = createLoginLimiter() }) {
+export function createServer({
+  p,
+  instance = null,
+  trustProxy = false,
+  cloudflare = false,
+  loginLimiter = createLoginLimiter(),
+}) {
+  const proxy = { trustProxy, cloudflare };
   return http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -73,7 +80,7 @@ export function createServer({ p, instance = null, trustProxy = false, loginLimi
 
       // Unknown paths get the same 401 as password links, so they can't be told apart.
       if (entry?.access !== 'public') {
-        const authorized = await authorize(req, res, p, trustProxy, loginLimiter);
+        const authorized = await authorize(req, res, p, proxy, loginLimiter);
         if (!authorized) {
           return;
         }
@@ -96,9 +103,13 @@ export function createServer({ p, instance = null, trustProxy = false, loginLimi
   });
 }
 
-async function authorize(req, res, p, trustProxy, loginLimiter) {
+function authorize(req, res, p, proxy, loginLimiter) {
+  const client = clientAddress(req, proxy);
+  return loginLimiter.exclusive(client, () => checkLogin(req, res, p, client, loginLimiter));
+}
+
+async function checkLogin(req, res, p, client, loginLimiter) {
   // Blocked clients are turned away before scrypt runs, so guessing can't tie up the CPU either.
-  const client = clientAddress(req, { trustProxy });
   const retryAfterMs = loginLimiter.retryAfterMs(client);
   if (retryAfterMs > 0) {
     tooManyAttempts(res, retryAfterMs);

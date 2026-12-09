@@ -14,6 +14,7 @@ export function createLoginLimiter(options = {}) {
   const limits = { ...DEFAULT_LIMITS, ...options };
   const now = options.now ?? Date.now;
   const clients = new Map();
+  const queues = new Map();
 
   function current(client) {
     const record = clients.get(client);
@@ -59,17 +60,40 @@ export function createLoginLimiter(options = {}) {
     recordSuccess(client) {
       clients.delete(client);
     },
+
+    // Runs fn after the client's earlier login checks finish. Checking one guess at a time means
+    // a burst of parallel guesses can't all be verified before the first failures are counted.
+    async exclusive(client, fn) {
+      const previous = queues.get(client) ?? Promise.resolve();
+      let release;
+      const turn = new Promise((resolve) => {
+        release = resolve;
+      });
+      const tail = previous.then(() => turn);
+      queues.set(client, tail);
+      await previous;
+      try {
+        return await fn();
+      } finally {
+        release();
+        if (queues.get(client) === tail) {
+          queues.delete(client);
+        }
+      }
+    },
   };
 }
 
 // Behind a proxy or tunnel, every request comes from the proxy's address, so trust what it says
-// about the client instead: Cloudflare's Cf-Connecting-Ip, else the last X-Forwarded-For hop.
-// Only enable trustProxy when a proxy sets these (Paperplane does it when bound to loopback).
-export function clientAddress(req, { trustProxy = false } = {}) {
+// about the client instead: the last X-Forwarded-For hop, which the proxy adds itself. Only enable
+// trustProxy when a proxy sets it (Paperplane does when bound to loopback).
+// Cf-Connecting-Ip is used only when the proxy is a Cloudflare tunnel (cloudflare: true), because
+// Cloudflare overwrites it; through any other proxy a client could set it to anything.
+export function clientAddress(req, { trustProxy = false, cloudflare: viaCloudflare = false } = {}) {
   let address = req.socket.remoteAddress ?? 'unknown';
 
   if (trustProxy) {
-    const cloudflare = String(req.headers['cf-connecting-ip'] ?? '').trim();
+    const cloudflare = viaCloudflare ? String(req.headers['cf-connecting-ip'] ?? '').trim() : '';
     const forwarded = String(req.headers['x-forwarded-for'] ?? '')
       .split(',')
       .map((hop) => hop.trim())
