@@ -36,18 +36,13 @@ async function start(argv, ctx) {
     },
   });
   const port = values.port === undefined ? undefined : parsePort(values.port);
-  const result = await startServer(ctx.p, ctx.config, { transport: values.transport, port, foreground: values.foreground });
+  const runForeground = values.foreground
+    ? (settings) => serverRun({ p: ctx.p, config: ctx.config, ...settings, foreground: true })
+    : undefined;
+  const result = await startServer(ctx.p, ctx.config, { transport: values.transport, port, runForeground });
 
+  // In the foreground the server keeps running in this process and logs to the terminal.
   if (result.foreground) {
-    await serverRun({
-      p: ctx.p,
-      config: ctx.config,
-      instance: result.instance,
-      transportName: result.transport,
-      port: result.port,
-      host: result.host,
-      foreground: true,
-    });
     return;
   }
 

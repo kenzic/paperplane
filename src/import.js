@@ -22,58 +22,82 @@ const COPY_FLAGS = fsConstants.COPYFILE_FICLONE | fsConstants.COPYFILE_EXCL;
 
 // Copies files into Paperplane and links them. Each link serves the file as it was when added.
 // Re-adding an unchanged file (same path, size, and modified time) reuses its link instead.
+//
+// Copies happen outside the manifest lock, so a large file never holds up other commands. Under
+// the lock, each file is checked again for a link to reuse, so parallel adds of the same file
+// share one link. If a link chosen for reuse disappears meanwhile, that file is copied after the
+// lock is released and committed on the next pass.
 export async function addFiles(p, config, inputs, { expires, access, now = new Date() } = {}) {
   const expiresAt = expires === undefined ? defaultExpiresAt(config, now) : parseExpirationInput(expires, now);
   const sources = await inspectSources(inputs);
   await ensureHome(p);
 
-  // Decide what to copy before locking, so a large copy never holds up other commands.
   const peek = await loadManifest(p);
-  const plans = [];
+  const results = new Array(sources.length);
+  let pending = [];
+  for (const [index, source] of sources.entries()) {
+    const reusable = await findReusable(p, peek, source);
+    pending.push({ index, source, reuseId: reusable?.id ?? null, stageDir: null, id: null });
+  }
+
+  const staged = [];
   try {
-    for (const source of sources) {
-      const reusable = await findReusable(p, peek, source);
-      plans.push(reusable ? { source, reuseId: reusable.id } : { source, ...(await stageCopy(p, source)) });
-    }
-
-    return await mutateManifest(p, async (manifest) => {
-      const results = [];
-      for (const plan of plans) {
-        const timestamp = now.toISOString();
-        const existing = plan.reuseId && manifest.entries.find((entry) => entry.id === plan.reuseId);
-
-        if (existing) {
-          existing.expiresAt = expires === undefined ? laterExpiration(existing.expiresAt, expiresAt, now) : expiresAt;
-          existing.access = access ?? existing.access;
-          existing.updatedAt = timestamp;
-          results.push({ entry: { ...existing }, reused: true });
-          continue;
-        }
-
-        // The link we meant to reuse was removed meanwhile; copy the file after all.
-        const staged = plan.stageDir ? plan : await stageCopy(p, plan.source);
-        const entry = {
-          id: staged.id,
-          token: newToken(),
-          name: plan.source.name,
-          ext: urlExtension(plan.source.name),
-          size: plan.source.stat.size,
-          mtimeMs: plan.source.stat.mtimeMs,
-          source: plan.source.real,
-          access: access ?? config['access.default'],
-          expiresAt,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        };
-        await fs.rename(staged.stageDir, entryDir(p, entry));
-        plan.stageDir = null;
-        manifest.entries.push(entry);
-        results.push({ entry: { ...entry }, reused: false });
+    for (let pass = 0; pending.length > 0; pass += 1) {
+      if (pass >= 3) {
+        throw new Error('Links kept changing while adding; try again.');
       }
-      return results;
-    });
+      for (const plan of pending.filter((candidate) => !candidate.reuseId && !candidate.stageDir)) {
+        Object.assign(plan, await stageCopy(p, plan.source));
+        staged.push(plan);
+      }
+
+      pending = await mutateManifest(p, async (manifest) => {
+        const retry = [];
+        const timestamp = now.toISOString();
+        for (const plan of pending) {
+          const existing =
+            (plan.reuseId && manifest.entries.find((entry) => entry.id === plan.reuseId)) ||
+            (await findReusable(p, manifest, plan.source));
+
+          if (existing) {
+            existing.expiresAt = expires === undefined ? laterExpiration(existing.expiresAt, expiresAt, now) : expiresAt;
+            existing.access = access ?? existing.access;
+            existing.updatedAt = timestamp;
+            results[plan.index] = { entry: { ...existing }, reused: true };
+            continue;
+          }
+          if (!plan.stageDir) {
+            // The link we meant to reuse was removed meanwhile: copy the file, then try again.
+            plan.reuseId = null;
+            retry.push(plan);
+            continue;
+          }
+
+          const entry = {
+            id: plan.id,
+            token: newToken(),
+            name: plan.source.name,
+            ext: urlExtension(plan.source.name),
+            size: plan.source.stat.size,
+            mtimeMs: plan.source.stat.mtimeMs,
+            source: plan.source.real,
+            access: access ?? config['access.default'],
+            expiresAt,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+          await fs.rename(plan.stageDir, entryDir(p, entry));
+          plan.stageDir = null;
+          manifest.entries.push(entry);
+          results[plan.index] = { entry: { ...entry }, reused: false };
+        }
+        return retry;
+      });
+    }
+    return results;
   } finally {
-    for (const plan of plans) {
+    // Copies that ended up unused, because a parallel add linked the same file first.
+    for (const plan of staged) {
       if (plan.stageDir) {
         await fs.rm(plan.stageDir, { recursive: true, force: true });
       }

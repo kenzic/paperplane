@@ -23,7 +23,7 @@ Paperplane keeps everything in `~/.config/paperplane`: settings, links, its copi
 To open links from your phone, the server has to be reachable from it. Pick one:
 
 - **Cloudflare quick tunnel** (no account needed): `paperplane config set server.transport cloudflare`. The trycloudflare.com URL changes every time the server starts, so links you've already sent stop working.
-- **Named Cloudflare tunnel** (stable URL on your domain): create a tunnel in the Cloudflare dashboard and route a hostname to `http://localhost:3232`. Then set `server.transport cloudflare`, `transport.cloudflare.token` and `transport.cloudflare.hostname`.
+- **Named Cloudflare tunnel** (stable URL on your domain): create a tunnel in the Cloudflare dashboard and route a hostname to `http://localhost:3232`. Then set `server.transport cloudflare`, `transport.cloudflare.token` and `transport.cloudflare.hostname`. Run `paperplane config set transport.cloudflare.token` with no value to type the token at a prompt that doesn't echo, so it stays out of your shell history.
 - **ngrok**: `paperplane config set server.transport ngrok`. You need an ngrok account (`transport.ngrok.authtoken`), and a reserved domain (`transport.ngrok.domain`) gives you a stable URL.
 - **Your own setup** (a cloudflared service, Tailscale, a reverse proxy): keep transport `none` and set `server.publicUrl` to the address that reaches this server's port.
 
@@ -83,7 +83,9 @@ Commands also drop links whose copies went missing and clear up after a server t
 
 After 5 failed logins, a client is blocked for 1 minute, doubling with each further failure up to 1 hour. IPv6 clients are grouped by /64.
 
-When the server listens on loopback (always, with a tunnel), it rate-limits by the client address the tunnel reports. It prefers `Cf-Connecting-Ip`, then the last hop of `X-Forwarded-For`.
+When the server listens on loopback (always, with a tunnel), it rate-limits by the client address the tunnel reports: the last hop of `X-Forwarded-For`, which the tunnel adds itself. With the Cloudflare transport it uses `Cf-Connecting-Ip` instead, which Cloudflare sets. Through any other proxy a client could fake that header, so it's ignored there.
+
+Login checks for one client run one at a time, so a burst of parallel guesses can't all be checked before the failures count.
 
 ### Serving
 
@@ -126,6 +128,8 @@ Its settings appear as `send.<name>.*` in `paperplane config`, validated by type
 ## Settings
 
 `paperplane config get` lists every setting with its value; secrets are masked unless you pass `--reveal`.
+
+To keep secrets (`transport.cloudflare.token`, `transport.ngrok.authtoken`, `send.textbelt.key`) out of your shell history, leave out the value and type it at the prompt. In scripts, pipe it in with `-`: `paperplane config set send.textbelt.key - < key.txt`.
 
 | Setting | Default | Meaning |
 |---|---|---|

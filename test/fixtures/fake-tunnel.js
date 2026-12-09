@@ -3,6 +3,7 @@
 //   ok              print a ready tunnel, then wait for SIGTERM
 //   fail            print an error and exit 1
 //   die-first:<ms>  the first run dies <ms> after becoming ready; later runs stay up
+//   die-first-then-hang:<ms>  like die-first, but later runs never connect
 //   ignore-sigterm  ready, but only SIGKILL stops it
 // Every run gets a new URL (https://fake-<n>.trycloudflare.com) and records its argv and
 // environment variable names in FAKE_TUNNEL_STATE.
@@ -35,7 +36,10 @@ if (mode === 'fail') {
   process.exit(1);
 }
 
-if (isNgrok) {
+const hang = /^die-first-then-hang:/.test(mode) && run > 1;
+if (hang) {
+  console.error('2026-12-07T21:50:18Z INF Requesting new quick Tunnel on trycloudflare.com...');
+} else if (isNgrok) {
   console.log(JSON.stringify({ lvl: 'info', msg: 'started tunnel', obj: 'tunnels', url: url.replace('trycloudflare.com', 'ngrok-free.app') }));
 } else {
   console.error('2026-12-07T21:50:18Z INF Requesting new quick Tunnel on trycloudflare.com...');
@@ -50,7 +54,7 @@ if (mode === 'ignore-sigterm') {
   process.on('SIGTERM', () => process.exit(0));
 }
 
-const dieMatch = /^die-first:(\d+)$/.exec(mode);
+const dieMatch = /^die-first(?:-then-hang)?:(\d+)$/.exec(mode);
 if (dieMatch && run === 1) {
   setTimeout(() => process.exit(1), Number(dieMatch[1]));
 }

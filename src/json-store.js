@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -19,7 +20,8 @@ export async function readJson(file, fallback = null) {
 
 export async function writeJson(file, value) {
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmpFile = `${file}.${process.pid}.${Date.now()}.tmp`;
+  // The pid lets cleanup tell an abandoned temp file from one being written.
+  const tmpFile = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   const body = `${JSON.stringify(value, null, 2)}\n`;
   await fs.writeFile(tmpFile, body, { mode: 0o600 });
   await fs.rename(tmpFile, file);

@@ -137,3 +137,18 @@ test('a missing tunnel binary gets install advice for the platform', async () =>
   await assert.rejects(resolveBinary({ ...ngrok, binary: 'paperplane-test-no-such-binary' }, {}, { ...options, platform: 'linux' }), /ngrok\.com\/download/);
   await assert.rejects(resolveBinary(cloudflare, { bin: '/nonexistent/cloudflared' }), /isn't an executable file/);
 });
+
+test("a restarted tunnel that never connects is restarted again, and that doesn't count toward giving up", async (t) => {
+  const { supervisor, events } = await supervise(t, 'die-first-then-hang:50', {
+    backoff: { baseMs: 20, maxMs: 40, stableMs: 60_000, maxFailures: 2, killAfterMs: 200, readyTimeoutMs: 150 },
+  });
+  await supervisor.start();
+  const deadline = Date.now() + 5000;
+  while (events.filter((event) => /didn't connect/.test(event.error ?? '')).length < 3 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const stalls = events.filter((event) => /didn't connect within/.test(event.error ?? ''));
+  assert(stalls.length >= 3, `expected repeated restarts, got ${JSON.stringify(events)}`);
+  assert(!events.some((event) => event.gaveUp), 'stalls alone never give up, even past maxFailures');
+  await supervisor.stop();
+});

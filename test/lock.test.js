@@ -60,3 +60,24 @@ test('a held lock times out, and tryWithLock skips instead of waiting', async ()
   assert.deepEqual(await tryWithLock(lock, async () => 'ran'), { acquired: false });
   assert.equal(JSON.parse(await fs.readFile(lock, 'utf8')).token, 'someone-else', "someone else's lock is left alone");
 });
+
+test("a lock whose owner is still running isn't taken over just for being old", async () => {
+  const { root } = await makeHome();
+  const lock = path.join(root, 'slow.lock');
+  // Held for a minute by a live process (this one), like a server start waiting on its tunnel.
+  await fs.writeFile(lock, JSON.stringify({ pid: process.pid, token: 'slow-owner', acquiredAt: Date.now() - 60_000 }));
+
+  await assert.rejects(withLock(lock, async () => {}, { timeoutMs: 200 }), { code: 'ELOCKBUSY' });
+  assert.equal(JSON.parse(await fs.readFile(lock, 'utf8')).token, 'slow-owner');
+  // Only past staleMs (10 minutes by default) is a live owner presumed wedged.
+  assert.equal(await withLock(lock, async () => 'ran', { timeoutMs: 1000, staleMs: 30_000 }), 'ran');
+});
+
+test('an empty lock left by a crash mid-write is taken over once old', async () => {
+  const { root } = await makeHome();
+  const lock = path.join(root, 'empty.lock');
+  await fs.writeFile(lock, '');
+  const old = new Date(Date.now() - 60_000);
+  await fs.utimes(lock, old, old);
+  assert.equal(await withLock(lock, async () => 'ran', { timeoutMs: 1000 }), 'ran');
+});

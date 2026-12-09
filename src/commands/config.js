@@ -2,10 +2,10 @@ import { parseArgs } from 'node:util';
 import { loadConfig, maskSecret, readConfigFile, SETTINGS, setConfigValue, settingSpec, unsetConfigValue } from '../config.js';
 import { readServerState } from '../daemon.js';
 import { ensureHome, tildify } from '../home.js';
-import { emit, printTable } from '../term.js';
+import { emit, printTable, readSecret, readStdin } from '../term.js';
 
 export const usage = `paperplane config get [key] [--reveal] [--json]
-  paperplane config set <key> <value>
+  paperplane config set <key> <value>   (use - to read the value from stdin; leave out a secret to be prompted)
   paperplane config unset <key>
   paperplane config path`;
 
@@ -77,12 +77,13 @@ async function set(argv, ctx) {
     options: { json: { type: 'boolean', default: false } },
   });
   const [key, ...valueParts] = positionals;
-  if (!key || valueParts.length === 0) {
+  if (!key) {
     throw new Error('Usage: paperplane config set <key> <value>');
   }
+  const input = await readValue(key, valueParts);
 
   await ensureHome(ctx.p);
-  const value = await setConfigValue(ctx.p, key, valueParts.join(' '));
+  const value = await setConfigValue(ctx.p, key, input);
   ctx.config = await loadConfig(ctx.p);
   await restartHint(key, ctx);
   const shown = SETTINGS[key].secret ? maskSecret(value) : value;
@@ -109,6 +110,25 @@ async function unset(argv, ctx) {
   emit(ctx, { key, removed: existed, value: fallback ?? null }, () => {
     console.log(existed ? `Unset ${key}${fallback === undefined ? '' : `; it's back to the default, ${fallback}`}.` : `${key} wasn't set.`);
   });
+}
+
+// Secrets typed as arguments end up in shell history and, briefly, in `ps`. So `-` reads the value
+// from stdin, and a secret given no value is prompted for without echo.
+async function readValue(key, valueParts) {
+  const spec = settingSpec(key);
+  if (valueParts.length === 1 && valueParts[0] === '-') {
+    return readStdin();
+  }
+  if (valueParts.length > 0) {
+    return valueParts.join(' ');
+  }
+  if (!spec.secret) {
+    throw new Error(`Usage: paperplane config set ${key} <value>`);
+  }
+  if (!process.stdin.isTTY) {
+    throw new Error(`Pass the value on stdin instead: ... | paperplane config set ${key} -`);
+  }
+  return readSecret(`${key}: `);
 }
 
 // The running server read its settings when it started.

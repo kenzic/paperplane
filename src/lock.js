@@ -5,6 +5,9 @@ import path from 'node:path';
 import { pidStatus, sleep } from './process.js';
 
 const GUARD_STALE_MS = 5000;
+// A lock whose owner hasn't recorded its pid yet (or crashed while writing it) is abandoned
+// after this long. A lock with a live owner is only taken over after staleMs.
+const UNKNOWN_OWNER_STALE_MS = 30_000;
 
 // Locks this process holds, so a Ctrl-C or kill doesn't leave them behind.
 const held = new Map();
@@ -19,7 +22,9 @@ export class LockBusyError extends Error {
 }
 
 // Runs fn while holding an exclusive lockfile. Keep fn short: read, change, and write state.
-// A lock whose holder died, or that is older than staleMs, is taken over.
+// A lock whose holder died is taken over at once. One whose holder is still running is only
+// taken over after staleMs (10 minutes), in case that process is wedged; a slow holder, like a
+// server start waiting for its tunnel, keeps its lock.
 export async function withLock(lockPath, fn, options = {}) {
   const token = await acquire(lockPath, options);
   try {
@@ -47,7 +52,7 @@ export async function tryWithLock(lockPath, fn, options = {}) {
   }
 }
 
-async function acquire(lockPath, { timeoutMs = 10_000, staleMs = 30_000, command = commandName() } = {}) {
+async function acquire(lockPath, { timeoutMs = 10_000, staleMs = 10 * 60_000, command = commandName() } = {}) {
   const token = crypto.randomUUID();
   const deadline = Date.now() + timeoutMs;
   let delay = 5;
@@ -133,11 +138,13 @@ async function stealIfStale(lockPath, staleMs) {
 }
 
 function isStale(info, staleMs) {
-  if (info.pid && pidStatus(info.pid) === 'dead') {
+  if (!info.pid) {
+    return Date.now() - info.mtimeMs > UNKNOWN_OWNER_STALE_MS;
+  }
+  if (pidStatus(info.pid) === 'dead') {
     return true;
   }
-  const since = info.acquiredAt ?? info.mtimeMs;
-  return Date.now() - since > staleMs;
+  return Date.now() - (info.acquiredAt ?? info.mtimeMs) > staleMs;
 }
 
 // Returns the lock's contents plus its inode, or null if there's no lock. A lock that was just

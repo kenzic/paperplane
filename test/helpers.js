@@ -34,13 +34,14 @@ export async function writeSource(root, name, contents) {
 
 // Runs the CLI with a temp home and without Paperplane settings from the developer's shell.
 // Resolves with { code, stdout, stderr, json } instead of rejecting on a non-zero exit.
-export function cli(p, args, env = {}) {
+// input is written to stdin; cwd sets the working directory.
+export function cli(p, args, env = {}, { input, cwd } = {}) {
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(PAPERPLANE_|FAKE_TUNNEL_)/.test(key)));
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       process.execPath,
       [CLI, ...args],
-      { env: { ...cleanEnv, PAPERPLANE_HOME: p.home, ...env }, timeout: 60_000 },
+      { env: { ...cleanEnv, PAPERPLANE_HOME: p.home, ...env }, timeout: 60_000, cwd },
       (error, stdout, stderr) => {
         let json = null;
         if (args.includes('--json')) {
@@ -53,6 +54,7 @@ export function cli(p, args, env = {}) {
         resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr, json });
       },
     );
+    child.stdin.end(input);
   });
 }
 

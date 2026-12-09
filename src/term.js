@@ -68,6 +68,21 @@ export async function readPassword() {
   return first;
 }
 
+// Asks for a secret without echoing it, so it stays out of shell history and `ps`.
+export function readSecret(query) {
+  return hiddenQuestion(query);
+}
+
+// Reads all of stdin, dropping one trailing newline (as `echo` or a heredoc adds).
+export async function readStdin() {
+  let text = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) {
+    text += chunk;
+  }
+  return text.replace(/\r?\n$/, '');
+}
+
 function hiddenQuestion(query) {
   let rl;
   const output = new Writable({
