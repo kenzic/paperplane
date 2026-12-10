@@ -1,8 +1,8 @@
 import { parseArgs } from 'node:util';
-import { serverStatus, startServer, stopServer } from '../daemon.js';
+import { isLocalUrl, serverStatus, startServer, stopServer } from '../daemon.js';
 import { formatDuration } from '../expiration.js';
 import { tildify } from '../home.js';
-import { serverRun } from '../server-run.js';
+import { isLoopbackHost, serverRun } from '../server-run.js';
 import { emit } from '../term.js';
 
 export const usage = `paperplane server start [--transport none|cloudflare|ngrok] [--port N] [--foreground] [--json]
@@ -55,6 +55,13 @@ async function start(argv, ctx) {
   if (s.transport.name === 'none' && !ctx.config['server.publicUrl']) {
     ctx.warnings.push(
       'Links only open on this computer. To reach them from your phone, use --transport cloudflare or ngrok, or set server.publicUrl.',
+    );
+  }
+  // Everyone reaching a loopback server through the user's own proxy arrives from 127.0.0.1.
+  const exposed = ctx.config['server.publicUrl'] && !isLocalUrl(ctx.config['server.publicUrl']);
+  if (s.transport.name === 'none' && exposed && isLoopbackHost(s.host) && !s.trustProxy) {
+    ctx.warnings.push(
+      'Failed logins are counted for all visitors together, so a few wrong passwords from anyone lock everyone out for a while. If the proxy in front of this server adds X-Forwarded-For, count them per visitor instead: paperplane config set server.trustProxy true',
     );
   }
 

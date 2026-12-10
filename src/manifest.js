@@ -80,10 +80,24 @@ export function entryDir(p, entry) {
 // The copy a link serves. Names are plain file names, so nothing can point outside files/.
 export function entryFile(p, entry) {
   const name = entry.name;
-  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\') || name.includes('\0')) {
+  if (!isPlainFileName(name)) {
     throw new Error(`Refusing to use a malformed file name: ${name}`);
   }
   return path.join(entryDir(p, entry), name);
+}
+
+// A name entryFile accepts. add checks this before linking a file, so a link it can't serve is
+// never written to the manifest.
+export function isPlainFileName(name) {
+  return (
+    typeof name === 'string' &&
+    name !== '' &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0')
+  );
 }
 
 export function isEntryId(name) {

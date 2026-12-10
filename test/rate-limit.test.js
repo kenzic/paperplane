@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { clientAddress, clientKey, createLoginLimiter } from '../src/rate-limit.js';
+import { resolveTrustProxy } from '../src/server-run.js';
+import { getTransport } from '../src/transports/index.js';
 
 const MINUTE = 60 * 1000;
 
@@ -111,6 +113,15 @@ test("client address uses Cloudflare's connecting IP only behind a Cloudflare tu
   assert.equal(clientAddress(req, { cloudflare: true }), '127.0.0.1', 'ignored unless the proxy is trusted');
   const bogus = { ...req, headers: { ...req.headers, 'cf-connecting-ip': 'not-an-ip' } };
   assert.equal(clientAddress(bogus, { trustProxy: true, cloudflare: true }), '203.0.113.9');
+});
+
+test('on auto, forwarded addresses are trusted only behind a tunnel Paperplane runs', () => {
+  assert.equal(resolveTrustProxy('auto', getTransport('cloudflare')), true);
+  assert.equal(resolveTrustProxy('auto', getTransport('ngrok')), true);
+  // With transport none, nothing guarantees a proxy wrote the header rather than the client.
+  assert.equal(resolveTrustProxy('auto', getTransport('none')), false);
+  assert.equal(resolveTrustProxy('true', getTransport('none')), true, 'a proxy the user declared');
+  assert.equal(resolveTrustProxy('false', getTransport('cloudflare')), false);
 });
 
 test('login checks for one client run one at a time', async () => {

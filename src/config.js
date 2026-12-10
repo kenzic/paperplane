@@ -44,7 +44,7 @@ const CORE_SETTINGS = {
     type: 'enum',
     values: ['auto', 'true', 'false'],
     default: 'auto',
-    describe: 'Rate-limit logins by X-Forwarded-For; auto trusts it when listening on loopback',
+    describe: 'Rate-limit logins by X-Forwarded-For; auto trusts it only behind a tunnel Paperplane runs',
   },
   'send.backend': {
     type: 'enum',

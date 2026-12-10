@@ -71,6 +71,21 @@ test('health reports the instance, and robots and favicon skip auth', async (t) 
   assert.equal((await request(`${base}/health`, {}, 'POST')).status, 405);
 });
 
+test('a request target that cannot be parsed gets a 400 and is not logged', async (t) => {
+  const { base } = await serve(t, 'hello.txt', 'hi');
+  const errors = [];
+  const originalError = console.error;
+  console.error = (error) => errors.push(error);
+  try {
+    const bad = await request(`${base}//[`);
+    assert.equal(bad.status, 400);
+    assert.equal(bad.headers['cache-control'], 'no-store');
+    assert.deepEqual(errors, [], 'no login is needed to send these, so they must not grow the log');
+  } finally {
+    console.error = originalError;
+  }
+});
+
 test('files without a usable extension get reachable URLs', async (t) => {
   const { entry, url } = await serve(t, 'Notes v1.2 draft', 'notes');
   assert.equal(urlPath(entry), `/${entry.token}`);

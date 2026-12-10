@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
-import { CLI, cli, installFakeTunnel, makeHome, request, writeSource } from './helpers.js';
+import { basicAuth, CLI, cli, installFakeTunnel, makeHome, request, writeSource } from './helpers.js';
 
 // A home with a password, plus cleanup that kills anything a failed test leaves running.
 async function setup(t) {
@@ -43,6 +43,7 @@ test('server start, status, and stop with transport none', async (t) => {
   const state = JSON.parse(await fs.readFile(p.serverState, 'utf8'));
   const health = JSON.parse((await request(`${publicUrl}/health`)).body);
   assert.equal(health.instance, state.instance);
+  assert.equal(state.trustProxy, false, 'no tunnel of its own, so forwarding headers prove nothing');
 
   const source = await writeSource(root, 'hello.txt', 'hello world');
   const added = await cli(p, ['add', source, '--public', '--json']);
@@ -96,7 +97,7 @@ test('a tunnel transport supervises its process, and a crashed server is cleaned
 
   const state = JSON.parse(await fs.readFile(p.serverState, 'utf8'));
   const tunnel = JSON.parse(await fs.readFile(path.join(fake.stateDir, 'run-1.json'), 'utf8'));
-  assert.equal(state.trustProxy, true, 'bound to loopback, so forwarded client IPs are trusted');
+  assert.equal(state.trustProxy, true, 'the tunnel adds the client IP, so it is trusted');
   assert.equal(state.transport.pid, tunnel.pid);
 
   // Kill the server hard: its tunnel is orphaned until the next command cleans up.
@@ -152,6 +153,56 @@ async function waitUntil(check, timeoutMs = 5000) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+test('with transport none, a made-up X-Forwarded-For cannot dodge the login limit', async (t) => {
+  const { root, p } = await setup(t);
+  await cli(p, ['config', 'set', 'server.publicUrl', 'https://files.example.com']);
+  const started = await cli(p, ['server', 'start', '--port', '0', '--json']);
+  assert.equal(started.code, 0, started.stdout + started.stderr);
+  assert.match(started.json.warnings.join(' '), /config set server\.trustProxy true/, 'start says how to declare a proxy');
+
+  const added = await cli(p, ['add', await writeSource(root, 'hello.txt', 'hello world'), '--json']);
+  const url = `${started.json.server.localUrl}${added.json.links[0].path}`;
+  const statuses = [];
+  for (let guess = 1; guess <= 6; guess += 1) {
+    const headers = { ...basicAuth('user', `wrong-${guess}`), 'X-Forwarded-For': `203.0.113.${guess}` };
+    statuses.push((await request(url, headers)).status);
+  }
+  assert.deepEqual(statuses, [401, 401, 401, 401, 429, 429], 'a new address per guess is still one client');
+
+  // Declaring the proxy turns per-visitor counting back on.
+  await cli(p, ['server', 'stop']);
+  await cli(p, ['config', 'set', 'server.trustProxy', 'true']);
+  const trusted = await cli(p, ['server', 'start', '--port', '0', '--json']);
+  assert.equal(trusted.code, 0, trusted.stdout + trusted.stderr);
+  assert.equal(JSON.parse(await fs.readFile(p.serverState, 'utf8')).trustProxy, true);
+  assert.doesNotMatch((trusted.json.warnings ?? []).join(' '), /trustProxy/);
+});
+
+test('a running server rotates its log, and unparseable requests add nothing to it', async (t) => {
+  const { p } = await setup(t);
+  const env = { PAPERPLANE_LOG_CHECK_MS: '50', PAPERPLANE_LOG_ROTATE_BYTES: '100' };
+  const started = await cli(p, ['server', 'start', '--port', '0', '--json'], env);
+  assert.equal(started.code, 0, started.stdout + started.stderr);
+  const { localUrl } = started.json.server;
+  const logSize = async () => (await fs.stat(p.serverLog)).size;
+
+  const before = await logSize();
+  for (let attempt = 1; attempt <= 20; attempt += 1) {
+    assert.equal((await request(`${localUrl}//[`)).status, 400);
+  }
+  assert.equal(await logSize(), before);
+
+  // The fifth failed login logs a "Blocking" line, which takes the log past the 100-byte limit.
+  for (let guess = 1; guess <= 5; guess += 1) {
+    await request(`${localUrl}/nope`, basicAuth('user', `wrong-${guess}`));
+  }
+  const rotated = `${p.serverLog}.1`;
+  await waitUntil(async () => (await fs.stat(rotated).catch(() => null)) !== null && (await logSize()) === 0);
+  const old = await fs.readFile(rotated, 'utf8');
+  assert.match(old, /Paperplane is serving/);
+  assert.match(old, /Blocking 127\.0\.0\.1/);
+});
 
 test('a relative PAPERPLANE_HOME means the same folder to the CLI and the server', async (t) => {
   const { root, p } = await setup(t);
