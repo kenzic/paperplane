@@ -2,7 +2,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import { section } from './config.js';
-import { CODE_VERSION, localBaseUrl } from './daemon.js';
+import { CODE_VERSION, LOG_ROTATE_BYTES, localBaseUrl, trimLog } from './daemon.js';
 import { readJson, writeJson } from './json-store.js';
 import { createServer } from './server.js';
 import { getTransport, resolveBinary } from './transports/index.js';
@@ -16,7 +16,7 @@ const TUNNEL_READY_TIMEOUT_MS = 40_000;
 export async function serverRun({ p, config, instance, transportName, port, host, foreground = false }) {
   const transport = getTransport(transportName);
   const settings = section(config, `transport.${transport.name}`);
-  const trustProxy = resolveTrustProxy(config['server.trustProxy'], host);
+  const trustProxy = resolveTrustProxy(config['server.trustProxy'], transport);
   const log = (message) => console.log(`${new Date().toISOString()} ${message}`);
   const notify = (message) => {
     if (process.send && process.connected) {
@@ -95,6 +95,13 @@ export async function serverRun({ p, config, instance, transportName, port, host
     process.exit(code);
   };
 
+  // A detached server writes to server.log for as long as it runs, which can be weeks, so the
+  // log is rotated here too, not only at the next start.
+  if (!foreground) {
+    const { everyMs, maxBytes } = logLimits();
+    setInterval(() => trimLog(p.serverLog, maxBytes).catch(() => {}), everyMs).unref();
+  }
+
   process.on('SIGTERM', () => shutdown(0));
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGHUP', () => {});
@@ -157,16 +164,32 @@ export async function serverRun({ p, config, instance, transportName, port, host
   notify({ type: 'ready', state });
 }
 
-// Listening only on loopback means every remote client arrives through a local tunnel or proxy,
-// so its forwarding headers can be trusted for rate limiting.
-export function resolveTrustProxy(setting, host) {
+// Whether to rate-limit logins by the client address in the forwarding headers. On auto that's
+// only behind a tunnel Paperplane runs itself: the server then listens on loopback alone, and the
+// tunnel adds the client's address to every request. With transport none there may be no proxy in
+// front, or one that only forwards TCP (ssh -R, socat), and then the client writes those headers
+// and could give each guess a new address. So an HTTP proxy in front has to be declared with
+// server.trustProxy true.
+export function resolveTrustProxy(setting, transport) {
   if (setting === 'true' || setting === true) {
     return true;
   }
   if (setting === 'false' || setting === false) {
     return false;
   }
+  return Boolean(transport.binary);
+}
+
+export function isLoopbackHost(host) {
   return host === 'localhost' || host === '::1' || /^127\./.test(host);
+}
+
+function logLimits() {
+  // The overrides exist so tests can exercise rotation without writing megabytes.
+  return {
+    everyMs: Number(process.env.PAPERPLANE_LOG_CHECK_MS) || 30_000,
+    maxBytes: Number(process.env.PAPERPLANE_LOG_ROTATE_BYTES) || LOG_ROTATE_BYTES,
+  };
 }
 
 function listen(server, port, host) {

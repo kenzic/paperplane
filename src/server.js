@@ -50,7 +50,15 @@ export function createServer({
   const proxy = { trustProxy, cloudflare };
   return http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url, 'http://localhost');
+      // A request target the URL parser rejects (like "//[") is the client's mistake. It's
+      // answered without logging, so nobody can fill the log with requests that need no login.
+      let url;
+      try {
+        url = new URL(req.url, 'http://localhost');
+      } catch {
+        sendText(res, 400, 'Bad request.\n');
+        return;
+      }
 
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendText(res, 405, 'Method not allowed.\n', { Allow: 'GET, HEAD' });

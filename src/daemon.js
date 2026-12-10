@@ -17,7 +17,7 @@ import { getTransport, resolveBinary } from './transports/index.js';
 export const CLI_PATH = fileURLToPath(new URL('./cli.js', import.meta.url));
 export const CODE_VERSION = JSON.parse(fsSync.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
-const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
+export const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
 const READY_TIMEOUT_MS = { local: 10_000, tunnel: 45_000 };
 const STOP_TIMEOUT_MS = 10_000;
 
@@ -350,6 +350,20 @@ async function rotateLog(logFile) {
   if (stat && stat.size > LOG_ROTATE_BYTES) {
     await fs.rename(logFile, `${logFile}.1`);
   }
+}
+
+// Rotates the log of a running server, which keeps the file open as its stdout. Renaming it
+// would leave the server writing to the renamed file, so the log is copied to .1 and emptied in
+// place; it was opened for appending, so the next line starts the emptied file. Returns whether
+// it rotated.
+export async function trimLog(logFile, maxBytes = LOG_ROTATE_BYTES) {
+  const stat = await fs.stat(logFile).catch(() => null);
+  if (!stat || stat.size <= maxBytes) {
+    return false;
+  }
+  await fs.copyFile(logFile, `${logFile}.1`);
+  await fs.truncate(logFile, 0);
+  return true;
 }
 
 async function readLogTail(logFile, start, lines) {

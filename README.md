@@ -25,7 +25,7 @@ To open links from your phone, the server has to be reachable from it. Pick one:
 - **Cloudflare quick tunnel** (no account needed): `paperplane config set server.transport cloudflare`. The trycloudflare.com URL changes every time the server starts, so links you've already sent stop working.
 - **Named Cloudflare tunnel** (stable URL on your domain): create a tunnel in the Cloudflare dashboard and route a hostname to `http://localhost:3232`. Then set `server.transport cloudflare`, `transport.cloudflare.token` and `transport.cloudflare.hostname`. Run `paperplane config set transport.cloudflare.token` with no value to type the token at a prompt that doesn't echo, so it stays out of your shell history.
 - **ngrok**: `paperplane config set server.transport ngrok`. You need an ngrok account (`transport.ngrok.authtoken`), and a reserved domain (`transport.ngrok.domain`) gives you a stable URL.
-- **Your own setup** (a cloudflared service, Tailscale, a reverse proxy): keep transport `none` and set `server.publicUrl` to the address that reaches this server's port.
+- **Your own setup** (a cloudflared service, Tailscale, a reverse proxy): keep transport `none` and set `server.publicUrl` to the address that reaches this server's port. If what's in front is an HTTP proxy that adds `X-Forwarded-For`, also set `server.trustProxy true`, so failed logins are counted per visitor (see [Access](#access)).
 
 Install cloudflared or ngrok first. On macOS: `brew install cloudflared` or `brew install ngrok`. On Linux, use your package manager, [Cloudflare's releases](https://github.com/cloudflare/cloudflared/releases), or [ngrok's downloads](https://ngrok.com/download). Paperplane finds them on `PATH` or in Homebrew's folders; otherwise set `transport.cloudflare.bin` or `transport.ngrok.bin`.
 
@@ -68,6 +68,12 @@ A link serves the file as it was when you added it, so editing, moving, or delet
 
 Adding the same unchanged file again reuses its link.
 
+`add` follows symlinks and shares the file they lead to. It refuses:
+- hidden files, like `.env`;
+- Paperplane's own files, which hold the password hash and your tokens;
+- a symlink that leads into a hidden folder, like a `report.pdf` that points into `~/.ssh`. Add the real path if you mean to share that file;
+- a file with a backslash in its name. Rename it first.
+
 ### Expiring links
 
 New links last `expiration.default` (12h). An expired link stops working right away.
@@ -83,7 +89,9 @@ Commands also drop links whose copies went missing and clear up after a server t
 
 After 5 failed logins, a client is blocked for 1 minute, doubling with each further failure up to 1 hour. IPv6 clients are grouped by /64.
 
-When the server listens on loopback (always, with a tunnel), it rate-limits by the client address the tunnel reports: the last hop of `X-Forwarded-For`, which the tunnel adds itself. With the Cloudflare transport it uses `Cf-Connecting-Ip` instead, which Cloudflare sets. Through any other proxy a client could fake that header, so it's ignored there.
+Behind a tunnel that Paperplane runs, it rate-limits by the client address the tunnel reports: the last hop of `X-Forwarded-For`, which the tunnel adds itself. With the Cloudflare transport it uses `Cf-Connecting-Ip` instead, which Cloudflare sets. Through any other proxy a client could fake that header, so it's ignored there.
+
+With transport `none`, it rate-limits by the address that connects, and ignores those headers. Nothing guarantees a proxy wrote them: behind a plain TCP forward (`ssh -R`, `socat`) the visitor writes them, and could give every guess a new address. So if you put an HTTP proxy in front, say so with `server.trustProxy true`. Until you do, everyone arriving through the proxy counts as one client, and a few wrong passwords from anyone lock all of them out for a while. `server start` warns about this.
 
 Login checks for one client run one at a time, so a burst of parallel guesses can't all be checked before the failures count.
 
@@ -97,7 +105,7 @@ The server reads the link list on every request, so `add`, `rm`, and `expire` ta
 
 `server start` runs `paperplane server run` detached, along with the tunnel process, and waits until the tunnel is connected. `stop` ends both. If the tunnel drops, the server restarts it with backoff. A quick tunnel comes back with a new URL, and `server status` warns about it.
 
-The log is in `~/.config/paperplane/server.log`.
+The log is in `~/.config/paperplane/server.log`. When it passes 5 MB, the server moves it to `server.log.1` and starts a new one.
 
 ## Texting links
 
@@ -141,7 +149,7 @@ To keep secrets (`transport.cloudflare.token`, `transport.ngrok.authtoken`, `sen
 | `server.port` | `3232` | Port to listen on |
 | `server.host` | `127.0.0.1` | Address to listen on with `none`; tunnels always use loopback |
 | `server.publicUrl` | | Public address for links when you expose the server yourself |
-| `server.trustProxy` | `auto` | Rate-limit by forwarded client IP; `auto` trusts it on loopback |
+| `server.trustProxy` | `auto` | Rate-limit by forwarded client IP; `auto` trusts it only behind a tunnel Paperplane runs. Set `true` behind your own HTTP proxy |
 | `transport.cloudflare.token`, `.hostname`, `.bin` | | Named tunnel credentials, plus a path to cloudflared if it isn't on PATH |
 | `transport.ngrok.authtoken`, `.domain`, `.bin` | | ngrok credentials, reserved domain, and binary path |
 | `send.backend` | `textbelt` | Which send backend to use |

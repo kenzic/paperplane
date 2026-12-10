@@ -4,11 +4,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parseDuration, parseExpirationInput } from './expiration.js';
-import { ensureHome } from './home.js';
+import { ensureHome, tildify } from './home.js';
 import {
   entryDir,
   entryFile,
   isIgnoredName,
+  isPlainFileName,
   loadManifest,
   mutateManifest,
   newId,
@@ -29,7 +30,7 @@ const COPY_FLAGS = fsConstants.COPYFILE_FICLONE | fsConstants.COPYFILE_EXCL;
 // lock is released and committed on the next pass.
 export async function addFiles(p, config, inputs, { expires, access, now = new Date() } = {}) {
   const expiresAt = expires === undefined ? defaultExpiresAt(config, now) : parseExpirationInput(expires, now);
-  const sources = await inspectSources(inputs);
+  const sources = await inspectSources(inputs, p);
   await ensureHome(p);
 
   const peek = await loadManifest(p);
@@ -114,11 +115,13 @@ export function defaultExpiresAt(config, now = new Date()) {
 }
 
 // Checks every file up front, so one bad path fails the whole add before anything is copied.
-export async function inspectSources(inputs) {
+// Symlinks are followed, and it's the file they lead to that is checked and shared.
+export async function inspectSources(inputs, p) {
   if (inputs.length === 0) {
     throw new Error('Name at least one file to add.');
   }
 
+  const home = await fs.realpath(p.home).catch(() => p.home);
   const seen = new Set();
   const sources = [];
   for (const input of inputs) {
@@ -138,12 +141,39 @@ export async function inspectSources(inputs) {
     if (isIgnoredName(name)) {
       throw new Error(`Refusing to share a hidden or system file: ${input}`);
     }
+    // The password hash, settings (which hold tunnel tokens and API keys), and the link list.
+    if (isInside(real, home)) {
+      throw new Error(`Refusing to share one of Paperplane's own files: ${input}`);
+    }
+    if (leadsIntoHiddenFolder(resolved, real)) {
+      throw new Error(
+        `Refusing to share ${input}: it's a symlink that leads into a hidden folder (${tildify(real)}). If that's the file you mean, add it by that path.`,
+      );
+    }
+    if (!isPlainFileName(name)) {
+      throw new Error(`Can't share ${input}: its name contains a backslash. Rename it or copy it first.`);
+    }
     if (!seen.has(real)) {
       seen.add(real);
       sources.push({ input, real, stat, name });
     }
   }
   return sources;
+}
+
+function isInside(file, dir) {
+  const relative = path.relative(dir, file);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+// True when the real file sits in a hidden folder that the path as typed doesn't show, which
+// means a symlink led there: report.pdf pointing into ~/.ssh, say. Naming a hidden folder
+// outright is allowed, so a file in ~/.cache or a dot-named worktree is shared like any other.
+// Names are compared without case, because realpath returns the case stored on disk.
+function leadsIntoHiddenFolder(resolved, real) {
+  const parts = (file) => file.normalize('NFC').toLowerCase().split(path.sep);
+  const typed = new Set(parts(resolved));
+  return parts(path.dirname(real)).some((part) => part.startsWith('.') && !typed.has(part));
 }
 
 async function findReusable(p, manifest, source) {

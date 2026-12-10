@@ -33,10 +33,13 @@ export async function housekeeping(p, config, { readOnly = false, now = new Date
       const expiresAt = entry.expiresAt ? Date.parse(entry.expiresAt) : null;
       if (expiresAt !== null && expiresAt + graceMs <= now.getTime()) {
         summary.expired.push(entry);
-        doomed.push(entry.id);
+        if (isEntryId(entry.id)) {
+          doomed.push(entry.id);
+        }
         continue;
       }
-      if (await isMissing(entryFile(p, entry))) {
+      const file = usableFile(p, entry);
+      if (file && (await isMissing(file))) {
         summary.missing.push(entry);
         doomed.push(entry.id);
         continue;
@@ -112,6 +115,17 @@ async function removeLeftovers(p, now) {
     if (match && Number(match[1]) !== process.pid && pidStatus(Number(match[1])) === 'dead') {
       await fs.unlink(path.join(p.home, dirent.name)).catch(ignoreMissing);
     }
+  }
+}
+
+// A link whose id or name is malformed can't be served, but it must not stop cleanup: this runs
+// before every command, so throwing here would also block `rm` and `server stop`. The link is
+// kept, for `rm` to remove or for cleanup once it expires.
+function usableFile(p, entry) {
+  try {
+    return entryFile(p, entry);
+  } catch {
+    return null;
   }
 }
 

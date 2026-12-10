@@ -21,6 +21,7 @@ paperplane add report.pdf --send --json  # ...and text the link to the user
 - Give the user the `url` from the output. If `url` is null, the server's public address isn't known yet (a tunnel that isn't running). Say that, and suggest `paperplane server start`.
 - If `serverRunning` is false, the link won't open until the server starts. Tell the user rather than presenting the link as ready.
 - Re-adding the same unchanged file reuses its existing link and refreshes the expiry, so adding again is safe.
+- `add` refuses hidden files, Paperplane's own files, and symlinks that lead into a hidden folder. If it refuses a file, tell the user what it said. Don't retry with another path to get around it unless the user asks.
 
 ### Expiry
 

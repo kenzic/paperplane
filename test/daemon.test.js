@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import test from 'node:test';
-import { isLocalUrl, readServerState } from '../src/daemon.js';
+import { isLocalUrl, readServerState, trimLog } from '../src/daemon.js';
 import { writeJson } from '../src/json-store.js';
 import { makeHome, startHttp } from './helpers.js';
 
@@ -41,6 +41,24 @@ test("a server this process isn't allowed to signal is kept if it answers health
   await writeJson(p.serverState, { ...state, instance: 'someone-else' });
   assert.equal((await readServerState(p)).running, false, "a different instance on that port isn't ours");
   await assert.rejects(fs.access(p.serverState), { code: 'ENOENT' });
+});
+
+test('trimLog empties a log that is still open for appending and keeps the old part in .1', async () => {
+  const { p } = await makeHome();
+  await fs.mkdir(p.home, { recursive: true });
+  const log = await fs.open(p.serverLog, 'a', 0o600);
+  try {
+    await log.write('old line\n'.repeat(50));
+    assert.equal(await trimLog(p.serverLog, 1000), false, 'under the limit, nothing happens');
+    assert.equal(await trimLog(p.serverLog, 100), true);
+
+    await log.write('new line\n');
+    assert.equal(await fs.readFile(p.serverLog, 'utf8'), 'new line\n', 'the open handle writes on from the start');
+    assert.equal(await fs.readFile(`${p.serverLog}.1`, 'utf8'), 'old line\n'.repeat(50));
+    assert.equal((await fs.stat(`${p.serverLog}.1`)).mode & 0o777, 0o600, 'the old part stays private');
+  } finally {
+    await log.close();
+  }
 });
 
 test('overlapping JSON writes to one file in one process all succeed', async () => {

@@ -3,10 +3,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
+import { setPassword } from '../src/auth.js';
 import { housekeeping } from '../src/housekeeping.js';
 import { addFiles } from '../src/import.js';
 import { entryFile, findEntries, loadManifest, mutateManifest, resolveTarget, urlPath } from '../src/manifest.js';
-import { makeHome, TEST_CONFIG, writeSource } from './helpers.js';
+import { cli, makeHome, TEST_CONFIG, writeSource } from './helpers.js';
 
 const HOUR = 60 * 60 * 1000;
 
@@ -79,6 +80,57 @@ test('add rejects bad input before copying anything', async () => {
   await assert.rejects(addFiles(p, TEST_CONFIG, [hidden]), /hidden or system file/);
   await assert.rejects(addFiles(p, TEST_CONFIG, [good], { expires: 'whenever' }), /Can't read/);
   assert.equal((await loadManifest(p)).entries.length, 0);
+});
+
+test('add refuses a name it could not serve, and a link with one never blocks other commands', async () => {
+  const { root, p } = await makeHome();
+  const odd = await writeSource(root, 'back\\slash.txt', 'x');
+  await assert.rejects(addFiles(p, TEST_CONFIG, [odd]), /name contains a backslash/);
+  assert.equal((await loadManifest(p)).entries.length, 0);
+
+  // A manifest that already holds such a link (an earlier version wrote them) must not stop
+  // cleanup, which runs before every command, or the link could never be removed.
+  const [{ entry }] = await addFiles(p, TEST_CONFIG, [await writeSource(root, 'fine.txt', 'y')]);
+  await mutateManifest(p, (manifest) => {
+    manifest.entries[0].name = 'back\\slash.txt';
+  });
+  const summary = await housekeeping(p, TEST_CONFIG);
+  assert.equal(summary.missing.length, 0);
+  assert.equal((await loadManifest(p)).entries.length, 1, 'the link is kept for rm, not dropped');
+
+  assert.equal((await cli(p, ['ls', '--json'])).code, 0);
+  const removed = await cli(p, ['rm', urlPath(entry), '--json']);
+  assert.equal(removed.code, 0, removed.stdout);
+  assert.deepEqual(await fs.readdir(p.files), []);
+});
+
+test("add refuses symlinks into hidden folders and Paperplane's own files", async () => {
+  const { root, p } = await makeHome();
+  const src = path.join(root, 'src');
+  await fs.mkdir(path.join(src, '.ssh'), { recursive: true });
+  const secret = await writeSource(root, path.join('.ssh', 'id_ed25519'), 'PRIVATE KEY');
+
+  // The link's own name says nothing about where it leads.
+  const disguised = path.join(src, 'report.pdf');
+  await fs.symlink(secret, disguised);
+  await assert.rejects(addFiles(p, TEST_CONFIG, [disguised]), /symlink that leads into a hidden folder/);
+  await fs.symlink(path.join(src, '.ssh'), path.join(src, 'keys'));
+  await assert.rejects(addFiles(p, TEST_CONFIG, [path.join(src, 'keys', 'id_ed25519')]), /leads into a hidden folder/);
+
+  await setPassword('secret', p.auth);
+  await assert.rejects(addFiles(p, TEST_CONFIG, [p.auth]), /Paperplane's own files/);
+  const viaLink = path.join(src, 'notes.json');
+  await fs.symlink(p.auth, viaLink);
+  await assert.rejects(addFiles(p, TEST_CONFIG, [viaLink]), /Paperplane's own files/);
+  assert.equal((await loadManifest(p)).entries.length, 0);
+
+  // A hidden folder named outright is the caller's choice, and ordinary symlinks still work.
+  const [{ entry: named }] = await addFiles(p, TEST_CONFIG, [secret]);
+  assert.equal(named.name, 'id_ed25519');
+  const plain = await writeSource(root, 'plain.txt', 'plain');
+  await fs.symlink(plain, path.join(src, 'alias.txt'));
+  const [{ entry: aliased }] = await addFiles(p, TEST_CONFIG, [path.join(src, 'alias.txt')]);
+  assert.equal(aliased.name, 'plain.txt');
 });
 
 test('links are found by URL, path, token, original path, or name; ambiguous names are refused', async () => {
