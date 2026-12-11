@@ -32,7 +32,7 @@ export async function run(argv, ctx) {
         entries.map((entry) => [
           linkUrl(base.url, entry) ?? urlPath(entry),
           entry.name,
-          entry.access,
+          entry.disposition === 'download' ? `${entry.access}, download` : entry.access,
           formatRelativeExpiration(entry, now),
         ]),
       );

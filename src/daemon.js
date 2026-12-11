@@ -159,6 +159,24 @@ export async function startServer(p, config, { transport: transportName, port, r
   }
 }
 
+// With server.autostart on, add and send start a stopped server, so their links open right away.
+// A failed start doesn't fail the command: the links are still made, and the error is reported.
+export async function autostartServer(p, config) {
+  if (!config['server.autostart'] || (await readServerState(p, { cleanup: false })).running) {
+    return { started: false };
+  }
+  try {
+    const result = await startServer(p, config);
+    return { started: !result.already, state: result.state };
+  } catch (error) {
+    return { started: false, error: error.message };
+  }
+}
+
+export function autostartWarning(autostart) {
+  return autostart.error ? `server.autostart couldn't start the server: ${autostart.error}` : null;
+}
+
 async function spawnDaemon(p, args, instance, timeoutMs) {
   await rotateLog(p.serverLog);
   const logStart = (await fs.stat(p.serverLog).catch(() => ({ size: 0 }))).size;

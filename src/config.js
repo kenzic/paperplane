@@ -1,7 +1,9 @@
 import { parseDuration } from './expiration.js';
 import { readJson, writeJson } from './json-store.js';
 import { withLock } from './lock.js';
+import { DEFAULT_TOKEN_LENGTH, MAX_TOKEN_LENGTH, MIN_TOKEN_LENGTH } from './manifest.js';
 import { BACKENDS } from './send/index.js';
+import { recipientProblem } from './send/recipients.js';
 import { TRANSPORTS } from './transports/index.js';
 
 // Every setting `config get/set` knows. Transports and send backends add their own keys through
@@ -23,12 +25,35 @@ const CORE_SETTINGS = {
     default: 'password',
     describe: 'Whether new links need the password (add --public or --password overrides it)',
   },
+  'links.tokenLength': {
+    type: 'integer',
+    min: MIN_TOKEN_LENGTH,
+    max: MAX_TOKEN_LENGTH,
+    default: DEFAULT_TOKEN_LENGTH,
+    describe: `Characters in the random part of new link URLs (${MIN_TOKEN_LENGTH}-${MAX_TOKEN_LENGTH}); existing links keep theirs`,
+  },
+  'links.extension': {
+    type: 'bool',
+    default: true,
+    describe: 'End new link URLs with the file type (/AbC12345.pdf); false gives /AbC12345',
+  },
+  'links.disposition': {
+    type: 'enum',
+    values: ['inline', 'download'],
+    default: 'inline',
+    describe: 'Whether new links open in the browser (inline) or download the file (add --inline or --download overrides it)',
+  },
   clipboard: { type: 'bool', default: true, describe: 'Copy new links to the clipboard' },
   'server.transport': {
     type: 'enum',
     values: Object.keys(TRANSPORTS),
     default: 'none',
     describe: 'How the server is reached: none (this machine only), cloudflare, or ngrok',
+  },
+  'server.autostart': {
+    type: 'bool',
+    default: false,
+    describe: "Start the server when add or send runs and it's stopped",
   },
   'server.port': { type: 'port', default: 3232, describe: 'Port the server listens on' },
   'server.host': {
@@ -54,8 +79,11 @@ const CORE_SETTINGS = {
   },
   'send.to': {
     type: 'string',
-    describe: 'Who send delivers to; the only recipient it will use',
-    validate: (value, config) => BACKENDS[config['send.backend']]?.validateRecipient?.(value) ?? null,
+    describe: 'Who send delivers to: a phone number or an email address, whichever send.backend sends; the only recipient it uses',
+    validate: (value, config) => {
+      const backend = BACKENDS[config['send.backend']];
+      return backend ? recipientProblem(backend, value) : null;
+    },
   },
 };
 
@@ -184,6 +212,13 @@ function parseByType(key, spec, input) {
         return false;
       }
       throw new Error(`${key} must be true or false.`);
+    }
+    case 'integer': {
+      const number = Number(input);
+      if (!/^\d+$/.test(input) || number < spec.min || number > spec.max) {
+        throw new Error(`${key} must be a whole number from ${spec.min} to ${spec.max}.`);
+      }
+      return number;
     }
     case 'port': {
       const port = Number(input);

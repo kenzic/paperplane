@@ -8,8 +8,13 @@ import { withLock } from './lock.js';
 
 export const MANIFEST_VERSION = 2;
 const TOKEN_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-// 22 base62 characters is about 131 bits, so links can't be guessed even without a password.
-const TOKEN_LENGTH = 22;
+// The random part of a link's URL; links.tokenLength sets it for new links. 8 base62 characters is
+// about 48 bits: guessing a link at 1,000 requests a second would take thousands of years.
+export const DEFAULT_TOKEN_LENGTH = 8;
+export const MIN_TOKEN_LENGTH = 8;
+export const MAX_TOKEN_LENGTH = 32;
+// A link path like /AbC12345.pdf. Links added before links.tokenLength existed have 22 characters.
+const LINK_PATH_PATTERN = new RegExp(`^/[A-Za-z0-9]{${MIN_TOKEN_LENGTH},${MAX_TOKEN_LENGTH}}(\\.[A-Za-z0-9]+)?$`);
 const URL_EXTENSION_PATTERN = /^\.[a-z0-9]{1,10}$/i;
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const IGNORED_FILE_NAMES = new Set(['thumbs.db', 'ehthumbs.db', 'desktop.ini']);
@@ -64,6 +69,7 @@ export function linkJson(entry, baseUrl, now = new Date()) {
     url: linkUrl(baseUrl, entry),
     path: urlPath(entry),
     access: entry.access,
+    disposition: entry.disposition ?? 'inline',
     expiresAt: entry.expiresAt,
     expired: isEntryExpired(entry, now),
     expires: formatRelativeExpiration(entry, now),
@@ -108,12 +114,20 @@ export function newId() {
   return crypto.randomUUID();
 }
 
-export function newToken() {
-  let token = '';
-  for (let index = 0; index < TOKEN_LENGTH; index += 1) {
-    token += TOKEN_ALPHABET[crypto.randomInt(TOKEN_ALPHABET.length)];
+// A random token no existing link uses. A length outside the allowed range (say, from a hand-edited
+// config.json) falls back to the default.
+export function newToken(length = DEFAULT_TOKEN_LENGTH, entries = []) {
+  const size =
+    Number.isInteger(length) && length >= MIN_TOKEN_LENGTH && length <= MAX_TOKEN_LENGTH ? length : DEFAULT_TOKEN_LENGTH;
+  for (;;) {
+    let token = '';
+    for (let index = 0; index < size; index += 1) {
+      token += TOKEN_ALPHABET[crypto.randomInt(TOKEN_ALPHABET.length)];
+    }
+    if (!entries.some((entry) => entry.token === token)) {
+      return token;
+    }
   }
-  return token;
 }
 
 // Only short alphanumeric extensions go in the URL; "Notes v1.2 draft" would otherwise yield ".2 draft".
@@ -173,7 +187,7 @@ export function findEntries(manifest, target) {
 // A file path, as opposed to a bare name, a link URL, or a link path like /AbC….pdf.
 function looksLikeFilePath(target) {
   const value = target.trim();
-  return /[\\/]/.test(value) && !/^https?:\/\//i.test(value) && !/^\/[A-Za-z0-9]{22}(\.[A-Za-z0-9]+)?$/.test(value);
+  return /[\\/]/.test(value) && !/^https?:\/\//i.test(value) && !LINK_PATH_PATTERN.test(value);
 }
 
 function realpathOrNull(file) {

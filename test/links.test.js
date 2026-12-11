@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,19 +7,19 @@ import test from 'node:test';
 import { setPassword } from '../src/auth.js';
 import { housekeeping } from '../src/housekeeping.js';
 import { addFiles } from '../src/import.js';
-import { entryFile, findEntries, loadManifest, mutateManifest, resolveTarget, urlPath } from '../src/manifest.js';
+import { entryFile, findEntries, loadManifest, mutateManifest, newToken, resolveTarget, urlPath } from '../src/manifest.js';
 import { cli, makeHome, TEST_CONFIG, writeSource } from './helpers.js';
 
 const HOUR = 60 * 60 * 1000;
 
-test('add copies a file and links it with a 128-bit token and the default expiry', async () => {
+test('add copies a file and links it with an 8-character token and the default expiry', async () => {
   const { root, p } = await makeHome();
   const source = await writeSource(root, 'report.pdf', 'pdf-data');
   const before = Date.now();
 
   const [{ entry, reused }] = await addFiles(p, TEST_CONFIG, [source]);
   assert.equal(reused, false);
-  assert.match(entry.token, /^[A-Za-z0-9]{22}$/);
+  assert.match(entry.token, /^[A-Za-z0-9]{8}$/);
   assert.equal(urlPath(entry), `/${entry.token}.pdf`);
   assert.equal(entry.access, 'password');
   assert.equal(entry.name, 'report.pdf');
@@ -217,4 +218,60 @@ test('parallel adds of the same file share one link', async () => {
   assert.equal(tokens.size, 1);
   assert.equal((await loadManifest(p)).entries.length, 1);
   assert.equal((await fs.readdir(p.files)).length, 1, 'extra copies are cleaned up');
+});
+
+test('links.tokenLength sets the token length for new links; existing links keep theirs', async () => {
+  const { root, p } = await makeHome();
+  const a = await writeSource(root, 'a.txt', 'a');
+  const b = await writeSource(root, 'b.txt', 'b');
+
+  const [{ entry: short }] = await addFiles(p, TEST_CONFIG, [a]);
+  const [{ entry: long }] = await addFiles(p, { ...TEST_CONFIG, 'links.tokenLength': 16 }, [b]);
+  assert.match(short.token, /^[A-Za-z0-9]{8}$/);
+  assert.match(long.token, /^[A-Za-z0-9]{16}$/);
+
+  const [{ entry: reused }] = await addFiles(p, { ...TEST_CONFIG, 'links.tokenLength': 16 }, [a]);
+  assert.equal(reused.token, short.token, 're-adding keeps the link and its URL');
+
+  const manifest = await loadManifest(p);
+  assert.deepEqual(findEntries(manifest, urlPath(short)).map((e) => e.id), [short.id]);
+  assert.deepEqual(findEntries(manifest, urlPath(long)).map((e) => e.id), [long.id]);
+});
+
+test('newToken never repeats an existing token and ignores out-of-range lengths', (t) => {
+  // The first 8 draws spell AAAAAAAA, which is taken; the next 8 spell BBBBBBBB.
+  let draws = 0;
+  t.mock.method(crypto, 'randomInt', () => (draws++ < 8 ? 0 : 1));
+  assert.equal(newToken(8, [{ token: 'AAAAAAAA' }]), 'BBBBBBBB');
+  t.mock.restoreAll();
+
+  for (const bad of [4, 33, '12', undefined, null]) {
+    assert.equal(newToken(bad).length, 8, String(bad));
+  }
+  assert.equal(newToken(32).length, 32);
+});
+
+test('links.extension and links.disposition shape new links; --download and --inline change a reused one', async () => {
+  const { root, p } = await makeHome();
+  const a = await writeSource(root, 'a.pdf', 'a');
+  const b = await writeSource(root, 'b.pdf', 'b');
+
+  const [{ entry: plain }] = await addFiles(p, { ...TEST_CONFIG, 'links.extension': false, 'links.disposition': 'download' }, [a]);
+  assert.equal(urlPath(plain), `/${plain.token}`);
+  assert.equal(plain.disposition, 'download');
+  const [{ entry: other }] = await addFiles(p, TEST_CONFIG, [b], { disposition: 'download' });
+  assert.equal(urlPath(other), `/${other.token}.pdf`);
+  assert.equal(other.disposition, 'download');
+
+  const [{ entry: switched }] = await addFiles(p, TEST_CONFIG, [a], { disposition: 'inline' });
+  assert.equal(switched.id, plain.id);
+  assert.equal(switched.disposition, 'inline');
+  assert.equal(urlPath(switched), urlPath(plain), 'the URL stays the same');
+  const [{ entry: kept }] = await addFiles(p, TEST_CONFIG, [b]);
+  assert.equal(kept.disposition, 'download', 'without a flag, a reused link keeps its setting');
+
+  const manifest = await loadManifest(p);
+  for (const target of [plain.token, urlPath(plain), `https://x.example/${plain.token}`]) {
+    assert.deepEqual(findEntries(manifest, target).map((e) => e.id), [plain.id], target);
+  }
 });

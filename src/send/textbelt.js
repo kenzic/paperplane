@@ -9,13 +9,7 @@ export default {
   },
 
   // Textbelt takes E.164 numbers, or 10-digit numbers for the US.
-  validateRecipient(to) {
-    const digits = String(to ?? '').replace(/[\s().-]/g, '');
-    if (/^\+[1-9]\d{6,14}$/.test(digits) || /^\d{10}$/.test(digits)) {
-      return null;
-    }
-    return 'use a phone number like +15551234567.';
-  },
+  recipient: 'phone',
 
   async send({ to, text }, settings, { fetch: fetchImpl = fetch, signal } = {}) {
     const response = await fetchImpl(TEXTBELT_URL, {

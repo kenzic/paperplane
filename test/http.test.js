@@ -237,3 +237,23 @@ test('a burst of parallel guesses gets only the failure budget of checks', async
     console.warn = originalWarn;
   }
 });
+
+test('download links are sent as attachments, and links without an extension keep the right type', async (t) => {
+  const { root, p } = await makeHome();
+  const config = { ...TEST_CONFIG, 'links.extension': false };
+  const [{ entry: pdf }] = await addFiles(p, config, [await writeSource(root, 'report.pdf', 'pdf-data')], { disposition: 'download' });
+  const [{ entry: txt }] = await addFiles(p, config, [await writeSource(root, 'notes.txt', 'notes')]);
+  await setPassword('secret', p.auth);
+  const base = await startHttp(t, createServer({ p, instance: 'test-instance' }));
+
+  const download = await request(`${base}/${pdf.token}`, AUTH);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers['content-type'], 'application/pdf');
+  assert.match(download.headers['content-disposition'], /^attachment; filename="report\.pdf"/);
+
+  const inline = await request(`${base}/${txt.token}`, AUTH);
+  assert.equal(inline.body, 'notes');
+  assert.equal(inline.headers['content-type'], 'text/plain; charset=utf-8');
+  assert.match(inline.headers['content-disposition'], /^inline; /);
+  assert.equal((await request(`${base}/${txt.token}.txt`, AUTH)).status, 404, 'the URL is exactly what add printed');
+});

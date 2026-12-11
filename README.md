@@ -1,6 +1,6 @@
 # Paperplane
 
-Share files from your computer at private, expiring links, and text them to your phone.
+Share files from your computer at private, expiring links, and send them to your phone.
 
 ```sh
 paperplane add ~/Desktop/report.pdf --send
@@ -41,7 +41,7 @@ Every command accepts `--json`, which prints one JSON object with `"ok"` (and `"
 | `paperplane ls [--all]` | Lists active links; `--all` includes expired ones |
 | `paperplane rm <link...>` | Deletes links and Paperplane's copies, never your originals |
 | `paperplane expire <link> <when>` | Changes when a link expires (`30m`, `7d`, `never`, an ISO date, `now`) |
-| `paperplane send <link...>` | Texts links to `send.to` in one message |
+| `paperplane send <link...>` | Sends links to `send.to` in one message |
 | `paperplane server start\|stop\|status` | Runs the server in the background |
 | `paperplane config get\|set\|unset` | Reads and changes settings |
 | `paperplane password set` | Sets or changes the password; prompts, or reads `PAPERPLANE_PASSWORD` |
@@ -50,13 +50,16 @@ Every command accepts `--json`, which prints one JSON object with `"ok"` (and `"
 `add` options:
 - `--expires 7d`: overrides the 12h default for these files.
 - `--public`: anyone with the link can open it, with no password. `--password` forces a password even if `access.default` is `public`.
-- `--send`: texts the new links.
+- `--download`: the link downloads the file instead of opening it in the browser. `--inline` forces opening even if `links.disposition` is `download`. Re-adding a file with either flag changes its existing link.
+- `--send`: sends the new links to `send.to`.
 - `--no-clipboard`: skips copying them to the clipboard.
 
 `server start` options:
 - `--transport none|cloudflare|ngrok`: overrides `server.transport` for this run.
 - `--port N`: overrides `server.port` (default 3232).
 - `--foreground`: runs in this terminal, with logs on screen.
+
+With `paperplane config set server.autostart true`, `add` and `send` start the server themselves when it's stopped. If it can't start (no password set, port in use), the links are still added and the command warns.
 
 ## How it works
 
@@ -85,7 +88,7 @@ Commands also drop links whose copies went missing and clear up after a server t
 ### Access
 
 - **Password links** (the default) use HTTP Basic Auth with one shared password. Unknown links get the same 401 as real ones, so links can't be probed.
-- **Public links** open for anyone with the URL. The URL holds a random 128-bit token, so it can't be guessed, but anyone who sees the link can open it. That includes the SMS provider that relays a text.
+- **Public links** open for anyone with the URL. The URL holds a random token of 8 characters (about 48 bits, set by `links.tokenLength`), so guessing one at 1,000 requests a second would take thousands of years. But anyone who sees the link can open it. That includes the service `send` delivers it through, such as an SMS or email provider.
 
 After 5 failed logins, a client is blocked for 1 minute, doubling with each further failure up to 1 hour. IPv6 clients are grouped by /64.
 
@@ -107,9 +110,9 @@ The server reads the link list on every request, so `add`, `rm`, and `expire` ta
 
 The log is in `~/.config/paperplane/server.log`. When it passes 5 MB, the server moves it to `server.log.1` and starts a new one.
 
-## Texting links
+## Sending links
 
-`send` texts links to `send.to` through a send backend. Paperplane never texts any other number.
+`send` delivers links to `send.to` through a send backend. `send.to` holds whatever the backend sends to: a phone number for a texting backend like Textbelt, or an email address for an email backend. Paperplane never sends to anyone else.
 
 ```sh
 paperplane config set send.to +15551234567
@@ -127,8 +130,9 @@ To add a backend (Twilio, an email API, a webhook):
 
 1. Write a module in `src/send/` with this shape:
    ```js
-   { name, settings, validateRecipient(to), send({ to, text, subject, links }, settings, { fetch, signal }) }
+   { name, recipient: 'phone' | 'email', settings, send({ to, text, subject, links }, settings, { fetch, signal }) }
    ```
+   `recipient` decides what `send.to` must hold. An optional `validateRecipient(to)` can narrow that further, for example to require a country code.
 2. Add it to `BACKENDS` in `src/send/index.js`.
 
 Its settings appear as `send.<name>.*` in `paperplane config`, validated by type. Transports work the same way, in `src/transports/`.
@@ -144,8 +148,12 @@ To keep secrets (`transport.cloudflare.token`, `transport.ngrok.authtoken`, `sen
 | `expiration.default` | `12h` | How long new links last (`never` allowed) |
 | `cleanup.grace` | `24h` | How long expired links are kept before deletion |
 | `access.default` | `password` | `password` or `public` for new links |
+| `links.tokenLength` | `8` | Characters in the random part of new link URLs (8 to 32); existing links keep theirs |
+| `links.extension` | `true` | End new link URLs with the file type (`/AbC12345.pdf`); `false` gives `/AbC12345` |
+| `links.disposition` | `inline` | `inline` opens new links in the browser; `download` downloads the file |
 | `clipboard` | `true` | Whether `add` copies links to the clipboard |
 | `server.transport` | `none` | `none`, `cloudflare`, or `ngrok` |
+| `server.autostart` | `false` | Whether `add` and `send` start the server when it's stopped |
 | `server.port` | `3232` | Port to listen on |
 | `server.host` | `127.0.0.1` | Address to listen on with `none`; tunnels always use loopback |
 | `server.publicUrl` | | Public address for links when you expose the server yourself |
@@ -153,7 +161,7 @@ To keep secrets (`transport.cloudflare.token`, `transport.ngrok.authtoken`, `sen
 | `transport.cloudflare.token`, `.hostname`, `.bin` | | Named tunnel credentials, plus a path to cloudflared if it isn't on PATH |
 | `transport.ngrok.authtoken`, `.domain`, `.bin` | | ngrok credentials, reserved domain, and binary path |
 | `send.backend` | `textbelt` | Which send backend to use |
-| `send.to` | | The only recipient `send` uses |
+| `send.to` | | The only recipient `send` uses: a phone number or an email address, whichever the backend sends to |
 | `send.textbelt.key` | `textbelt` | Textbelt API key |
 
 Changing a `server.*` or `transport.*` setting while the server runs needs a restart. `config set` reminds you.

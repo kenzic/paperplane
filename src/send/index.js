@@ -1,9 +1,11 @@
 import { buildMessage } from './message.js';
+import { recipientKind, recipientProblem } from './recipients.js';
 import textbelt from './textbelt.js';
 
 // To add a backend (Twilio, an email API, a webhook): write a module with
-//   { name, settings, validateRecipient(to) -> problem|null, send({ to, text, subject, links }, settings, { fetch, signal }) }
-// and list it here. Its settings show up under send.<name>.* in `paperplane config`.
+//   { name, recipient: 'phone' | 'email', settings, send({ to, text, subject, links }, settings, { fetch, signal }) }
+// and list it here. recipient decides what send.to must hold; an optional validateRecipient(to)
+// can narrow it further. Its settings show up under send.<name>.* in `paperplane config`.
 export const BACKENDS = { textbelt };
 
 const SEND_TIMEOUT_MS = 15_000;
@@ -21,11 +23,11 @@ export function checkSendConfig(config) {
   const backend = getBackend(config['send.backend']);
   const to = config['send.to'];
   if (!to) {
-    throw new Error('Set who send delivers to first: paperplane config set send.to +15551234567');
+    throw new Error(`Set who send delivers to first: paperplane config set send.to ${recipientKind(backend).example}`);
   }
-  const problem = backend.validateRecipient?.(to);
+  const problem = recipientProblem(backend, to);
   if (problem) {
-    throw new Error(`send.to (${to}) isn't valid for ${backend.name}: ${problem}`);
+    throw new Error(`Invalid send.to (${to}): ${problem}`);
   }
   return { backend, to };
 }
