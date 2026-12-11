@@ -23,13 +23,61 @@ Paperplane keeps everything in `~/.config/paperplane`: settings, links, its copi
 To open links from your phone, the server has to be reachable from it. Pick one:
 
 - **Cloudflare quick tunnel** (no account needed): `paperplane config set server.transport cloudflare`. The trycloudflare.com URL changes every time the server starts, so links you've already sent stop working.
-- **Named Cloudflare tunnel** (stable URL on your domain): create a tunnel in the Cloudflare dashboard and route a hostname to `http://localhost:3232`. Then set `server.transport cloudflare`, `transport.cloudflare.token` and `transport.cloudflare.hostname`. Run `paperplane config set transport.cloudflare.token` with no value to type the token at a prompt that doesn't echo, so it stays out of your shell history.
+- **Cloudflare tunnel on your own domain** (stable URL like `https://paper.example.com`): see [Cloudflare tunnel on your domain](#cloudflare-tunnel-on-your-domain).
 - **ngrok**: `paperplane config set server.transport ngrok`. You need an ngrok account (`transport.ngrok.authtoken`), and a reserved domain (`transport.ngrok.domain`) gives you a stable URL.
-- **Your own setup** (a cloudflared service, Tailscale, a reverse proxy): keep transport `none` and set `server.publicUrl` to the address that reaches this server's port. If what's in front is an HTTP proxy that adds `X-Forwarded-For`, also set `server.trustProxy true`, so failed logins are counted per visitor (see [Access](#access)).
+- **Your own setup** (Tailscale, a reverse proxy): keep transport `none` and set `server.publicUrl` to the address that reaches this server's port. If what's in front is an HTTP proxy that adds `X-Forwarded-For`, also set `server.trustProxy true`, so failed logins are counted per visitor (see [Access](#access)). Whatever you put in front keeps forwarding while Paperplane is stopped, so anything else that listens on the port is exposed too.
 
 Install cloudflared or ngrok first. On macOS: `brew install cloudflared` or `brew install ngrok`. On Linux, use your package manager, [Cloudflare's releases](https://github.com/cloudflare/cloudflared/releases), or [ngrok's downloads](https://ngrok.com/download). Paperplane finds them on `PATH` or in Homebrew's folders; otherwise set `transport.cloudflare.bin` or `transport.ngrok.bin`.
 
 Paperplane runs on macOS and Linux. On Windows, use WSL.
+
+## Cloudflare tunnel on your domain
+
+This gives your links a stable address on a domain you own, such as `https://paper.example.com`. Paperplane runs the tunnel itself, so it's up only while the server is: after `paperplane server stop`, the hostname shows a Cloudflare error page and nothing on this computer can be reached through it.
+
+You need a free Cloudflare account with your domain added to it, and cloudflared installed (`brew install cloudflared` on macOS).
+
+1. In the [Cloudflare dashboard](https://dash.cloudflare.com), go to **Networking** > **Tunnels** and select **Create a tunnel**. Name it (say, `paperplane`) and select **Create Tunnel**.
+
+   Skip the install command the dashboard shows next. It sets cloudflared up as an always-on service, and Paperplane runs cloudflared itself. You can leave that page: the tunnel already exists.
+2. Open the tunnel and go to its **Routes** tab. Select **Add route** > **Published application**, enter a subdomain (`paper`), pick your domain, and set **Service URL** to `http://localhost:3232`. Select **Add route**.
+3. On the tunnel's **Overview** tab, copy the token from the **Tunnel token** card.
+4. Tell Paperplane about the tunnel and start it:
+
+   ```sh
+   paperplane config set transport.cloudflare.token     # paste the token at the prompt; it isn't echoed or kept in shell history
+   paperplane config set transport.cloudflare.hostname paper.example.com
+   paperplane config set server.transport cloudflare
+   paperplane server start
+   ```
+
+   `server start` waits for the tunnel to connect, then shows `https://paper.example.com` as the public URL. Links you add use that address.
+
+The port in the Service URL has to match `server.port` (3232 by default). If you change one, change the other.
+
+### If cloudflared already runs as a service
+
+If you set up the tunnel earlier with the dashboard's install command or `cloudflared service install`, that service forwards to the port all the time, including while Paperplane is stopped. Anything else listening on the port then gets published. If the tunnel serves only Paperplane, hand it over:
+
+```sh
+paperplane config set transport.cloudflare.token     # paste the token from the tunnel's Overview tab
+paperplane config set transport.cloudflare.hostname paper.example.com
+paperplane config set server.transport cloudflare
+paperplane config unset server.publicUrl             # only used with transport none
+paperplane config unset server.trustProxy            # auto handles a tunnel Paperplane runs
+paperplane server stop
+sudo cloudflared service uninstall
+paperplane server start
+```
+
+Don't uninstall the service if the tunnel also routes other hostnames. They would go down with it.
+
+### Troubleshooting
+
+- **Cloudflare error 1033** on your hostname: no tunnel is connected, which usually means Paperplane isn't running. Check `paperplane server status`.
+- **502 Bad Gateway**: the tunnel is connected, but nothing answers at the Service URL. Check that its port matches `server.port`.
+- **`server start` says the token isn't valid**: copy it again from the **Tunnel token** card. If you rotated the token there, the old one stops working.
+- The tunnel's own output is in `~/.config/paperplane/server.log`.
 
 ## Commands
 
