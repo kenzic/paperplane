@@ -28,7 +28,7 @@ const COPY_FLAGS = fsConstants.COPYFILE_FICLONE | fsConstants.COPYFILE_EXCL;
 // the lock, each file is checked again for a link to reuse, so parallel adds of the same file
 // share one link. If a link chosen for reuse disappears meanwhile, that file is copied after the
 // lock is released and committed on the next pass.
-export async function addFiles(p, config, inputs, { expires, access, now = new Date() } = {}) {
+export async function addFiles(p, config, inputs, { expires, access, disposition, now = new Date() } = {}) {
   const expiresAt = expires === undefined ? defaultExpiresAt(config, now) : parseExpirationInput(expires, now);
   const sources = await inspectSources(inputs, p);
   await ensureHome(p);
@@ -63,6 +63,7 @@ export async function addFiles(p, config, inputs, { expires, access, now = new D
           if (existing) {
             existing.expiresAt = expires === undefined ? laterExpiration(existing.expiresAt, expiresAt, now) : expiresAt;
             existing.access = access ?? existing.access;
+            existing.disposition = disposition ?? existing.disposition;
             existing.updatedAt = timestamp;
             results[plan.index] = { entry: { ...existing }, reused: true };
             continue;
@@ -76,13 +77,14 @@ export async function addFiles(p, config, inputs, { expires, access, now = new D
 
           const entry = {
             id: plan.id,
-            token: newToken(),
+            token: newToken(config['links.tokenLength'], manifest.entries),
             name: plan.source.name,
-            ext: urlExtension(plan.source.name),
+            ext: config['links.extension'] === false ? '' : urlExtension(plan.source.name),
             size: plan.source.stat.size,
             mtimeMs: plan.source.stat.mtimeMs,
             source: plan.source.real,
             access: access ?? config['access.default'],
+            disposition: disposition ?? config['links.disposition'] ?? 'inline',
             expiresAt,
             createdAt: timestamp,
             updatedAt: timestamp,

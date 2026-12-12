@@ -13,7 +13,7 @@ test('add, ls, expire, and rm work end to end with --json', async () => {
   const [link] = added.json.links;
   assert.equal(link.name, 'report.pdf');
   assert.equal(link.access, 'password');
-  assert.match(link.url, /^http:\/\/127\.0\.0\.1:3232\/[A-Za-z0-9]{22}\.pdf$/);
+  assert.match(link.url, /^http:\/\/127\.0\.0\.1:3232\/[A-Za-z0-9]{8}\.pdf$/);
   assert.equal(added.json.serverRunning, false);
   assert.match(added.json.warnings.join(' '), /server isn't running/);
   assert.match(added.json.warnings.join(' '), /No password is set/);
@@ -130,4 +130,17 @@ test('password set works non-interactively and skill install writes the skill', 
   assert.equal(installed.code, 0, installed.stdout);
   const skill = await fs.readFile(path.join(dir, 'paperplane', 'SKILL.md'), 'utf8');
   assert.match(skill, /^---\nname: paperplane\n/);
+});
+
+test('add --download marks the link, and --download with --inline is refused', async () => {
+  const { root, p } = await makeHome();
+  const source = await writeSource(root, 'report.pdf', 'pdf');
+
+  const both = await cli(p, ['add', source, '--download', '--inline', '--json']);
+  assert.equal(both.code, 1);
+  assert.match(both.json.error, /--download or --inline, not both/);
+
+  const added = await cli(p, ['add', source, '--download', '--json']);
+  assert.equal(added.json.links[0].disposition, 'download');
+  assert.match((await cli(p, ['ls'])).stdout, /password, download/);
 });

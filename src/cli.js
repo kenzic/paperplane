@@ -81,7 +81,8 @@ function help() {
   console.log(`Paperplane shares files from this computer at private, expiring links.
 
 Usage:
-  paperplane add <file...> [--expires 12h] [--public|--password] [--send] [--no-clipboard]
+  paperplane add <file...> [--expires 12h] [--public|--password] [--download|--inline] [--send]
+                          [--no-clipboard]
   paperplane ls [--all]
   paperplane rm <link...>
   paperplane expire <link> <12h|7d|now|never|ISO date>
@@ -105,7 +106,8 @@ How it works:
   copies are deleted cleanup.grace (24h) later, the next time any command runs.
 
   Password links need Basic Auth with the shared password (any username). --public links
-  open for anyone who has the URL; each URL holds a random 128-bit token.
+  open for anyone who has the URL; each URL holds a random token, 8 characters by default
+  (links.tokenLength).
 
 Settings live in ${tildify(paths().config)}; PAPERPLANE_HOME moves the whole folder.`);
 }

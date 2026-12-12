@@ -179,7 +179,7 @@ async function serveFile(req, res, entry, p) {
     const headers = {
       'Accept-Ranges': 'bytes',
       'Content-Type': MIME_TYPES.get(path.extname(entry.name).toLowerCase()) ?? 'application/octet-stream',
-      'Content-Disposition': contentDisposition(entry.name),
+      'Content-Disposition': contentDisposition(entry.name, entry.disposition === 'download' ? 'attachment' : 'inline'),
       'Cache-Control': 'no-store',
       'Last-Modified': lastModified,
     };
@@ -253,8 +253,9 @@ export function parseRange(header, size) {
   return { start, end: endText ? Math.min(Number(endText), size - 1) : size - 1 };
 }
 
-// filename* carries the real UTF-8 name; filename is an ASCII fallback for old clients.
-export function contentDisposition(fileName) {
+// inline opens the file in the browser; attachment downloads it. filename* carries the real UTF-8
+// name; filename is an ASCII fallback for old clients.
+export function contentDisposition(fileName, type = 'inline') {
   const fallback = fileName
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -263,7 +264,7 @@ export function contentDisposition(fileName) {
     /['()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  return `inline; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+  return `${type}; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
 function tooManyAttempts(res, retryAfterMs) {

@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { isLocalUrl, linkBase } from '../daemon.js';
+import { autostartServer, autostartWarning, isLocalUrl, linkBase } from '../daemon.js';
 import { isEntryExpired } from '../expiration.js';
 import { linkJson, linkUrl, loadManifest, resolveTarget, urlPath } from '../manifest.js';
 import { checkSendConfig, sendLinks } from '../send/index.js';
@@ -26,6 +26,11 @@ export async function run(argv, ctx) {
     }
   }
 
+  const autostart = await autostartServer(ctx.p, ctx.config);
+  const autostartProblem = autostartWarning(autostart);
+  if (autostartProblem) {
+    ctx.warnings.push(autostartProblem);
+  }
   const base = await linkBase(ctx.p, ctx.config);
   requireSendableBase(base);
   if (!base.running) {
@@ -42,12 +47,15 @@ export async function run(argv, ctx) {
     throw new Error(sent.error);
   }
 
-  emit(ctx, { links: entries.map((entry) => linkJson(entry, base.url)), sent }, () => {
+  emit(ctx, { links: entries.map((entry) => linkJson(entry, base.url)), sent, ...(autostart.started ? { serverStarted: true } : {}) }, () => {
+    if (autostart.started) {
+      console.log(`Started the server (pid ${autostart.state.pid}).`);
+    }
     console.log(`Sent ${links.length === 1 ? links[0].url : `${links.length} links`} to ${sent.to} via ${sent.backend}${sent.detail ? ` (${sent.detail})` : ''}.`);
   });
 }
 
-// A link texted to a phone has to be reachable from it.
+// A sent link has to open wherever it's received (a phone, or an inbox on another device).
 export function requireSendableBase(base) {
   if (!base.url) {
     throw new Error(

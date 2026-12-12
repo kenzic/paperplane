@@ -9,6 +9,10 @@ test('defaults apply until a setting is stored, and unset brings them back', asy
   const defaults = await loadConfig(p);
   assert.equal(defaults['expiration.default'], '12h');
   assert.equal(defaults['cleanup.grace'], '24h');
+  assert.equal(defaults['links.tokenLength'], 8);
+  assert.equal(defaults['links.extension'], true);
+  assert.equal(defaults['links.disposition'], 'inline');
+  assert.equal(defaults['server.autostart'], false);
   assert.equal(defaults['server.transport'], 'none');
   assert.equal(defaults['server.host'], '127.0.0.1');
   assert.equal(defaults['send.textbelt.key'], 'textbelt');
@@ -34,6 +38,15 @@ test('values are validated by type', () => {
   assert.throws(() => parseSettingValue('server.transport', 'carrier-pigeon'), /one of: none, cloudflare, ngrok/);
   assert.throws(() => parseSettingValue('server.port', '70000'), /port/);
   assert.equal(parseSettingValue('clipboard', 'off'), false);
+  assert.equal(parseSettingValue('links.tokenLength', '12'), 12);
+  assert.equal(parseSettingValue('links.extension', 'false'), false);
+  assert.equal(parseSettingValue('links.disposition', 'download'), 'download');
+  assert.throws(() => parseSettingValue('links.disposition', 'attachment'), /one of: inline, download/);
+  assert.equal(parseSettingValue('server.autostart', 'on'), true);
+  assert.throws(() => parseSettingValue('send.to', 'me@example.com', { 'send.backend': 'textbelt' }), /textbelt sends text messages/);
+  for (const bad of ['7', '33', '8.5', 'abc', '']) {
+    assert.throws(() => parseSettingValue('links.tokenLength', bad), /whole number from 8 to 32/, bad);
+  }
   assert.equal(parseSettingValue('server.publicUrl', 'https://files.example.com/'), 'https://files.example.com');
   assert.throws(() => parseSettingValue('server.publicUrl', 'https://files.example.com/sub'), /no path/);
   assert.throws(() => parseSettingValue('send.to', 'not a phone', { 'send.backend': 'textbelt' }), /phone number/);

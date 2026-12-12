@@ -1,11 +1,11 @@
 ---
 name: paperplane
-description: Share a file from this computer at a private, expiring link, and optionally text that link to the user's phone, using the Paperplane CLI (`paperplane`). Use this whenever the user wants to get a file onto their phone, send themselves something you made (a PDF, report, image, video, export, log), get "a link" to a local file, or check, extend, or revoke links they've shared, even if they don't say "Paperplane". Also use it when they ask whether the file server or tunnel is running.
+description: Share a file from this computer at a private, expiring link, and optionally send that link to the user (by text, or by email with an email backend), using the Paperplane CLI (`paperplane`). Use this whenever the user wants to get a file onto their phone, send themselves something you made (a PDF, report, image, video, export, log), get "a link" to a local file, or check, extend, or revoke links they've shared, even if they don't say "Paperplane". Also use it when they ask whether the file server or tunnel is running.
 ---
 
 # Paperplane
 
-Paperplane copies a file into `~/.config/paperplane`, gives it an unguessable URL that expires (12 hours by default), and serves it from a small local server, optionally through a Cloudflare or ngrok tunnel. `send` texts the link to the user's own phone number, set in config. It's the user's tool for moving files from this machine to their phone or to someone they trust.
+Paperplane copies a file into `~/.config/paperplane`, gives it an unguessable URL that expires (12 hours by default), and serves it from a small local server, optionally through a Cloudflare or ngrok tunnel. `send` sends the link to the user's own phone number or email address, set in config. It's the user's tool for moving files from this machine to their phone or to someone they trust.
 
 Always pass `--json`. Every command then prints one JSON object on stdout with `"ok": true` or `"ok": false` and an `"error"`, and possibly a `"warnings"` list. Read the warnings and pass anything relevant on to the user.
 
@@ -14,12 +14,15 @@ Always pass `--json`. Every command then prints one JSON object on stdout with `
 ```sh
 paperplane server status --json        # is anything serving the links?
 paperplane add report.pdf --json       # copy it in and get a link
-paperplane add report.pdf --send --json  # ...and text the link to the user
+paperplane add report.pdf --send --json  # ...and send the link to the user
 ```
 
 - `add` takes several files at once. `--send` sends one message listing all of them.
+- `--send` only goes to `send.to`, through `send.backend` (Textbelt sends texts). If the user asks for a channel the backend doesn't use, such as email while it sends texts, say so instead of sending.
 - Give the user the `url` from the output. If `url` is null, the server's public address isn't known yet (a tunnel that isn't running). Say that, and suggest `paperplane server start`.
 - If `serverRunning` is false, the link won't open until the server starts. Tell the user rather than presenting the link as ready.
+- If `serverStarted` is true, `add` started the server itself because `server.autostart` is on. Mention it.
+- If the user wants the file saved rather than opened in the browser, pass `--download`.
 - Re-adding the same unchanged file reuses its existing link and refreshes the expiry, so adding again is safe.
 - `add` refuses hidden files, Paperplane's own files, and symlinks that lead into a hidden folder. If it refuses a file, tell the user what it said. Don't retry with another path to get around it unless the user asks.
 
@@ -29,7 +32,7 @@ New links expire after 12 hours unless the user asks otherwise. Pass what they a
 
 ### Password or public
 
-By default a link needs the shared password (Basic Auth, any username). Use `--public` only when the user asks for a link that opens without a password, for example to give to someone else. A public link works for anyone who sees the URL, and that includes the SMS provider that relays it.
+By default a link needs the shared password (Basic Auth, any username). Use `--public` only when the user asks for a link that opens without a password, for example to give to someone else. A public link works for anyone who sees the URL, and that includes the text or email provider that delivers it.
 
 Never ask for, print, or set the password yourself. If a warning says no password is set, tell the user to run `paperplane password set` in their own terminal.
 
@@ -39,7 +42,7 @@ Never ask for, print, or set the password yourself. If a warning says no passwor
 paperplane ls --json                   # active links (add --all to include expired ones)
 paperplane expire <link> 7d --json     # change when a link expires; also revives an expired one
 paperplane rm <link> --json            # delete the link and Paperplane's copy
-paperplane send <link> --json          # text an existing link
+paperplane send <link> --json          # send an existing link to the user
 ```
 
 A `<link>` can be the URL, its path (`/AbC123….pdf`), the original file's path, or the file name. If a name matches several links, the error lists their paths; use one of those.
@@ -84,4 +87,4 @@ Paperplane writes to `~/.config/paperplane`. `send` and tunnel transports need t
 - rerun the command outside the sandbox, if your harness allows it and the user agrees; or
 - ask the user to run it themselves.
 
-Prefer that the user runs `paperplane server start` in their own terminal. A server started inside a sandbox stays sandboxed, and its tunnel may not be able to connect.
+Prefer that the user runs `paperplane server start` in their own terminal. A server started inside a sandbox stays sandboxed, and its tunnel may not be able to connect. That includes a server that `add` or `send` starts because `server.autostart` is on: if one of those reports `serverStarted: true` from a sandbox, tell the user, and suggest they restart it from their own terminal (`paperplane server stop`, then `paperplane server start`).

@@ -1,14 +1,15 @@
 import { parseArgs } from 'node:util';
 import { loadAuth } from '../auth.js';
-import { linkBase } from '../daemon.js';
+import { autostartServer, autostartWarning, linkBase } from '../daemon.js';
 import { describeExpiration } from '../expiration.js';
-import { addFiles } from '../import.js';
+import { addFiles, inspectSources } from '../import.js';
 import { linkJson, linkUrl, urlPath } from '../manifest.js';
 import { checkSendConfig } from '../send/index.js';
 import { copyToClipboard, emit } from '../term.js';
 import { deliver, requireSendableBase, unstableUrlWarning } from './send.js';
 
-export const usage = 'paperplane add <file...> [--expires 12h] [--public|--password] [--send] [--no-clipboard] [--json]';
+export const usage =
+  'paperplane add <file...> [--expires 12h] [--public|--password] [--download|--inline] [--send] [--no-clipboard] [--json]';
 
 export async function run(argv, ctx) {
   const { values, positionals } = parseArgs({
@@ -19,6 +20,8 @@ export async function run(argv, ctx) {
       expires: { type: 'string', short: 'e' },
       public: { type: 'boolean', default: false },
       password: { type: 'boolean', default: false },
+      download: { type: 'boolean', default: false },
+      inline: { type: 'boolean', default: false },
       send: { type: 'boolean', default: false },
       clipboard: { type: 'boolean', default: true },
       json: { type: 'boolean', default: false },
@@ -30,16 +33,28 @@ export async function run(argv, ctx) {
   if (values.public && values.password) {
     throw new Error('Use --public or --password, not both.');
   }
+  if (values.download && values.inline) {
+    throw new Error('Use --download or --inline, not both.');
+  }
   const access = values.public ? 'public' : values.password ? 'password' : undefined;
+  const disposition = values.download ? 'download' : values.inline ? 'inline' : undefined;
 
-  // Check everything send needs before copying anything.
-  const base = await linkBase(ctx.p, ctx.config);
+  // Check the files and what send needs before starting the server or copying anything.
+  await inspectSources(positionals, ctx.p);
   if (values.send) {
     checkSendConfig(ctx.config);
+  }
+  const autostart = await autostartServer(ctx.p, ctx.config);
+  const autostartProblem = autostartWarning(autostart);
+  if (autostartProblem) {
+    ctx.warnings.push(autostartProblem);
+  }
+  const base = await linkBase(ctx.p, ctx.config);
+  if (values.send) {
     requireSendableBase(base);
   }
 
-  const results = await addFiles(ctx.p, ctx.config, positionals, { expires: values.expires, access });
+  const results = await addFiles(ctx.p, ctx.config, positionals, { expires: values.expires, access, disposition });
   const links = results.map(({ entry }) => ({ entry, url: linkUrl(base.url, entry) }));
 
   if (!base.running) {
@@ -75,12 +90,17 @@ export async function run(argv, ctx) {
       ...(sendFailed ? { ok: false, error: `Links added, but sending failed: ${sent.error}` } : {}),
       links: results.map(({ entry, reused }) => ({ ...linkJson(entry, base.url), reused })),
       serverRunning: base.running,
+      ...(autostart.started ? { serverStarted: true } : {}),
       ...(sent ? { sent } : {}),
     },
     () => {
+      if (autostart.started) {
+        console.log(`Started the server (pid ${autostart.state.pid}).`);
+      }
       for (const { entry, reused } of results) {
-        const access = entry.access === 'public' ? ' (public)' : '';
-        console.log(`${reused ? 'Reused' : 'Added'} ${entry.name}${access}: ${describeExpiration(entry)}`);
+        const notes = [entry.access === 'public' && 'public', entry.disposition === 'download' && 'download'].filter(Boolean);
+        const label = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+        console.log(`${reused ? 'Reused' : 'Added'} ${entry.name}${label}: ${describeExpiration(entry)}`);
         console.log(`  ${linkUrl(base.url, entry) ?? urlPath(entry)}`);
       }
       if (copied) {

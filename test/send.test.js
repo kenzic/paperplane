@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildMessage } from '../src/send/message.js';
-import { checkSendConfig, sendLinks } from '../src/send/index.js';
+import { BACKENDS, checkSendConfig, sendLinks } from '../src/send/index.js';
+import { RECIPIENT_KINDS, recipientProblem } from '../src/send/recipients.js';
 import textbelt from '../src/send/textbelt.js';
 import { TEST_CONFIG } from './helpers.js';
 
@@ -45,7 +46,7 @@ test('textbelt posts the phone, message, and key, and reports failures', async (
 
 test('send only goes to the configured recipient, which must be valid for the backend', async () => {
   assert.throws(() => checkSendConfig(TEST_CONFIG), /config set send\.to/);
-  assert.throws(() => checkSendConfig({ ...TEST_CONFIG, 'send.to': 'me@example.com' }), /isn't valid for textbelt/);
+  assert.throws(() => checkSendConfig({ ...TEST_CONFIG, 'send.to': 'me@example.com' }), /Invalid send\.to \(me@example\.com\): textbelt sends text messages, so use a phone number/);
   assert.throws(() => checkSendConfig({ ...TEST_CONFIG, 'send.backend': 'pigeon', 'send.to': '+15551234567' }), /Unknown send backend/);
   assert.equal(checkSendConfig({ ...TEST_CONFIG, 'send.to': '(555) 123-4567' }).to, '(555) 123-4567');
 
@@ -60,4 +61,23 @@ test('send only goes to the configured recipient, which must be valid for the ba
   assert.equal(result.to, '+15551234567');
   assert.equal(body.get('key'), 'paid-key');
   assert.match(body.get('message'), /https:\/\/x\.example\/A\.pdf/);
+});
+
+test('send.to takes what the backend sends to: a phone number or an email address', () => {
+  const texter = { name: 'texter', recipient: 'phone' };
+  const mailer = { name: 'mailer', recipient: 'email' };
+  assert.equal(recipientProblem(texter, '+15551234567'), null);
+  assert.match(recipientProblem(texter, 'me@example.com'), /texter sends text messages, so use a phone number/);
+  for (const good of ['me@example.com', 'first.last+tag@mail.example.co.uk']) {
+    assert.equal(recipientProblem(mailer, good), null, good);
+  }
+  for (const bad of ['+15551234567', 'me@example', 'a@b.com, c@d.com', 'me @example.com', '']) {
+    assert.match(recipientProblem(mailer, bad), /mailer sends email, so use an email address/, bad);
+  }
+
+  const strict = { ...texter, validateRecipient: (to) => (to.startsWith('+') ? null : 'include the country code.') };
+  assert.equal(recipientProblem(strict, '5551234567'), 'include the country code.', "a backend can narrow its kind's rule");
+  for (const backend of Object.values(BACKENDS)) {
+    assert(RECIPIENT_KINDS[backend.recipient], `${backend.name} declares a known recipient kind`);
+  }
 });

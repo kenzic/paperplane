@@ -242,3 +242,31 @@ test('two foreground starts at once never run two servers', async (t) => {
   assert.equal(await survivor.exited, 0);
   await assert.rejects(fs.access(p.serverState), { code: 'ENOENT' }, 'the foreground server cleans up on exit');
 });
+
+test('server.autostart starts a stopped server for add, and a failed start only warns', async (t) => {
+  const { root, p } = await setup(t);
+  await cli(p, ['config', 'set', 'server.port', '0']);
+  await cli(p, ['config', 'set', 'server.autostart', 'true']);
+  const source = await writeSource(root, 'hello.txt', 'hello world');
+
+  const added = await cli(p, ['add', source, '--public', '--json']);
+  assert.equal(added.code, 0, added.stdout + added.stderr);
+  assert.equal(added.json.serverStarted, true);
+  assert.equal(added.json.serverRunning, true);
+  assert.equal((await request(added.json.links[0].url)).body, 'hello world');
+
+  const again = await cli(p, ['add', source, '--json']);
+  assert.equal(again.json.serverStarted, undefined, 'it was already running');
+  const turnedOff = await cli(p, ['config', 'set', 'server.autostart', 'false', '--json']);
+  assert.equal(turnedOff.json.warnings, undefined, "no restart hint: the server doesn't read this setting");
+
+  // Without a password the server won't start, but the link is still added.
+  const other = await makeHome();
+  await cli(other.p, ['config', 'set', 'server.port', '0']);
+  await cli(other.p, ['config', 'set', 'server.autostart', 'true']);
+  const failed = await cli(other.p, ['add', await writeSource(other.root, 'a.txt', 'a'), '--json']);
+  assert.equal(failed.code, 0, failed.stdout + failed.stderr);
+  assert.equal(failed.json.serverRunning, false);
+  assert.equal(failed.json.links.length, 1);
+  assert.match(failed.json.warnings.join('\n'), /server\.autostart couldn't start the server: Set a password first/);
+});

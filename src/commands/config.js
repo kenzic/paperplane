@@ -1,6 +1,8 @@
 import { parseArgs } from 'node:util';
 import { loadConfig, maskSecret, readConfigFile, SETTINGS, setConfigValue, settingSpec, unsetConfigValue } from '../config.js';
 import { readServerState } from '../daemon.js';
+import { getBackend } from '../send/index.js';
+import { recipientKind, recipientProblem } from '../send/recipients.js';
 import { ensureHome, tildify } from '../home.js';
 import { emit, printTable, readSecret, readStdin } from '../term.js';
 
@@ -86,6 +88,7 @@ async function set(argv, ctx) {
   const value = await setConfigValue(ctx.p, key, input);
   ctx.config = await loadConfig(ctx.p);
   await restartHint(key, ctx);
+  recipientHint(key, ctx);
   const shown = SETTINGS[key].secret ? maskSecret(value) : value;
   emit(ctx, { key, value: shown }, () => console.log(`Set ${key} to ${shown}.`));
 }
@@ -105,6 +108,7 @@ async function unset(argv, ctx) {
   ctx.config = await loadConfig(ctx.p);
   if (existed) {
     await restartHint(key, ctx);
+    recipientHint(key, ctx);
   }
   const fallback = SETTINGS[key].default;
   emit(ctx, { key, removed: existed, value: fallback ?? null }, () => {
@@ -131,13 +135,25 @@ async function readValue(key, valueParts) {
   return readSecret(`${key}: `);
 }
 
-// The running server read its settings when it started.
+// The running server read its settings when it started. server.autostart is only read by add and send.
 async function restartHint(key, ctx) {
-  if (!/^(server|transport)\./.test(key)) {
+  if (!/^(server|transport)\./.test(key) || key === 'server.autostart') {
     return;
   }
   const { running } = await readServerState(ctx.p, { cleanup: false });
   if (running) {
     ctx.warnings.push('The server is running with the old setting. Restart it to apply: paperplane server stop && paperplane server start');
+  }
+}
+
+// send.to has to suit the backend: switching from a texting backend to an email one needs an email address.
+function recipientHint(key, ctx) {
+  if (key !== 'send.backend' || !ctx.config['send.to']) {
+    return;
+  }
+  const backend = getBackend(ctx.config['send.backend']);
+  const problem = recipientProblem(backend, ctx.config['send.to']);
+  if (problem) {
+    ctx.warnings.push(`send.to doesn't suit ${backend.name}: ${problem} Change it: paperplane config set send.to ${recipientKind(backend).example}`);
   }
 }
