@@ -36,7 +36,7 @@ export async function run(argv, ctx) {
       /\n## /,
       `\n> \`paperplane\` isn't on PATH on this machine. Run it as \`${command}\` wherever this skill says \`paperplane\`.\n\n## `,
     );
-    ctx.warnings.push(`paperplane isn't on PATH, so the skill uses ${command}. Run \`npm link\` in the Paperplane folder to fix that.`);
+    ctx.warnings.push(`paperplane isn't on PATH, so the skill uses ${command}. To use the short command, add its executable directory to PATH and reinstall the skill.`);
   }
 
   await fs.mkdir(path.dirname(target), { recursive: true });

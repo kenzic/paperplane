@@ -1,17 +1,26 @@
 {
-  "name": "paperplane",
+  "name": "paperplane.sh",
   "version": "0.2.0",
   "description": "Share files from your computer at private, expiring links.",
-  "private": true,
+  "license": "MIT",
+  "author": "Chris McKenzie",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kenzic/paperplane.git"
+  },
   "type": "module",
   "bin": {
-    "paperplane": "./src/cli.js"
+    "paperplane": "src/cli.js"
   },
   "files": [
-    "src",
-    "skill"
+    "src/**/*.js",
+    "skill/SKILL.md"
   ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
   "scripts": {
+    "prepublishOnly": "npm test >&2",
     "test": "node --test \"test/*.test.js\""
   },
   "engines": {

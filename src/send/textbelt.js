@@ -1,11 +1,10 @@
-// Textbelt sends from shared numbers, so there's no number to rent. The default key, "textbelt",
-// allows one free text a day; buy credit for a key of your own to send more.
+// Textbelt requires approval to send messages containing URLs.
 const TEXTBELT_URL = 'https://textbelt.com/text';
 
 export default {
   name: 'textbelt',
   settings: {
-    key: { type: 'string', secret: true, default: 'textbelt', describe: 'Textbelt API key (default: free 1/day key)' },
+    key: { type: 'string', secret: true, default: 'textbelt', describe: 'Textbelt API key with URL sending enabled' },
   },
 
   // Textbelt takes E.164 numbers, or 10-digit numbers for the US.
